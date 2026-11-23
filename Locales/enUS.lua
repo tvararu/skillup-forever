@@ -16,6 +16,12 @@ L["Select %s in the recipe list first."] = "Select %s in the recipe list first."
 L["Bag items work again after you visit the bank with Professions open."] =
 	"Bag items work again after you visit the bank with Professions open."
 ns.L = L
+L["Basic"] = "Basic"
+L["Merchant's Favor"] = "Merchant's Favor"
+L["Reputation"] = "Reputation"
+L["Vendor"] = "Vendor"
+L["Drop"] = "Drop"
+L["Unknown"] = "Unknown"
 L["Queue to craft"] = "Queue to craft"
 L["Queue one more"] = "Queue one more"
 L["Remove from queue"] = "Remove from queue"
