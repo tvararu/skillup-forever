@@ -369,6 +369,7 @@
 ---@field reagentTooltip 'off'|'route'|'full'
 ---@field showTooltipRoute boolean
 ---@field craftedItemTooltip boolean
+---@field smeltTooltip boolean
 ---@field gatherTooltip boolean
 ---@field reagentTooltipOffSeen boolean
 ---@field collectModes table<string, SkillUpCollectMode>

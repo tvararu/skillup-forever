@@ -411,6 +411,13 @@ function ns.RegisterSettings()
 
 		Checkbox(
 			rows,
+			"smeltTooltip",
+			L["Show smelted value on ore tooltips"],
+			L["What the ore would sell for as bars on the auction house, less any other reagent, to compare with its own auction price."]
+		)
+
+		Checkbox(
+			rows,
 			"showTooltipRoute",
 			L["Show route needs on item tooltips"],
 			L["Show how much of an item your tracked routes still need. Turn this off to keep recipe details without the route line."]

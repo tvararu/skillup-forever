@@ -66,6 +66,7 @@ local DEFAULTS = {
 	auctionSearch = true, -- the Professions window's reagent search while the auction house is open
 	reagentTooltip = "off", -- reagent lines on item tooltips cost frame rate on every hover (#811)
 	craftedItemTooltip = false,
+	smeltTooltip = true,
 	showTooltipRoute = true,
 	gatherTooltip = true, -- a herb or ore node's and a skinnable corpse's required skill, coloured at yours
 	reagentTooltipOffSeen = false, -- the off-by-default reagent tooltip has reached this player once (#811)

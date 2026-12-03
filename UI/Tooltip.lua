@@ -966,8 +966,99 @@ local craftPrices = {}
 ---@type table<string, SkillUpTooltipLine[]>
 local gatherLines = {}
 
+local MINING = 186
+
+-- What one ore is worth smelted and sold, by item: the bars it makes at their auction price, less any other
+-- reagent bought at its own, so it reads beside Auctionator's "Auction" line for the ore.
+---@type table<integer, { name: string, copper: number }[]>
+local smeltValues = {}
+-- The smelting recipes, by the items they take, read once from the bundled recipes.
+---@type table<integer, integer[]>?
+local smelts
+
+---@param itemID integer
+---@return integer[]
+local function SmeltsOf(itemID)
+	if not smelts then
+		smelts = {}
+		for recipeID, recipe in pairs(ns.RecipeData or {}) do
+			for _, reagent in ipairs(recipe.skillLine == MINING and recipe.reagents or {}) do
+				local list = smelts[reagent.itemID] or {}
+				list[#list + 1] = recipeID
+				smelts[reagent.itemID] = list
+			end
+		end
+		for _, list in pairs(smelts) do
+			table.sort(list)
+		end
+	end
+	return smelts[itemID] or {}
+end
+
+---@param itemID integer
+---@return { name: string, copper: number }[]
+local function SmeltValues(itemID)
+	local cached = smeltValues[itemID]
+	if cached then
+		return cached
+	end
+	local values = {}
+	for _, recipeID in ipairs(SmeltsOf(itemID)) do
+		local recipe = ns.RecipeData[recipeID]
+		local output = recipe.output
+		local bar = output and ns.AuctionPrice(output.itemID)
+		local value = bar and bar.copper * output.quantity
+		local ores = 0
+		for _, reagent in ipairs(value and recipe.reagents or {}) do
+			if reagent.itemID == itemID then
+				ores = ores + reagent.quantity
+			else
+				local other = ns.AuctionPrice(reagent.itemID)
+				value = value and other and value - other.copper * reagent.quantity
+			end
+		end
+		if value and value > 0 and ores > 0 then
+			values[#values + 1] = {
+				name = C_Item.GetItemNameByID(output.itemID) or string.format(L["item %d"], output.itemID),
+				copper = value / ores,
+			}
+		end
+	end
+	smeltValues[itemID] = values
+	return values
+end
+
+-- The hovered stack's size, as Auctionator counts it for its own lines; one when the client won't say.
+---@param data TooltipData
+---@return integer
+local function StackCount(data)
+	local guid = ns.Readable(data.guid)
+	if type(guid) ~= "string" or not (C_Item.GetItemLocation and C_Item.GetStackCount) then
+		return 1
+	end
+	local ok, location = pcall(C_Item.GetItemLocation, guid)
+	if not (ok and location and location:IsValid()) then
+		return 1
+	end
+	local okCount, count = pcall(C_Item.GetStackCount, location)
+	return okCount and type(count) == "number" and count > 0 and count or 1
+end
+
+---@param tooltip GameTooltip
+---@param itemID integer
+---@param count integer
+local function DrawSmelt(tooltip, itemID, count)
+	for _, value in ipairs(SmeltValues(itemID)) do
+		local label = string.format(L["Smelted (%s)"], value.name)
+		if count > 1 then
+			label = string.format(L["%s x%d"], label, count)
+		end
+		tooltip:AddDoubleLine(label, Money(value.copper * count), 1, 0.82, 0, 1, 1, 1)
+	end
+end
+
 local function ClearTooltipLines()
-	itemLines, craftPrices, gatherLines = {}, {}, {}
+	itemLines, craftPrices, gatherLines, smeltValues = {}, {}, {}, {}
 	drawn = {}
 end
 ns.WhenStale("tooltipCache", ClearTooltipLines)
@@ -1112,6 +1203,9 @@ local function AddUses(tooltip, data)
 	Draw(tooltip, lines)
 	if craftPrice and not (last and last.itemID == itemID and last.craftPrice == craftPrice) then
 		GameTooltip_AddNormalLine(tooltip, craftPrice)
+	end
+	if ns.db.smeltTooltip then
+		DrawSmelt(tooltip, itemID, StackCount(data))
 	end
 	drawn[tooltip] = {
 		itemID = itemID,
