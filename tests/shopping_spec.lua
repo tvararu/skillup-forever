@@ -759,24 +759,38 @@ late.Advance(0)
 equal(late.listWrites, 1, "files run after the loading events still write the route's list")
 equal(#late.shoppingLists[late.ns.AuctionListName("First Aid")], 1, "holding the route's one reagent")
 
--- #714: a list the player deleted stays deleted across a login while the route's need has not moved, and comes
--- back once it does.
-local deletedName = firstName
-local reloaded = ReloadOwnedList(nil)
+-- A list the player deleted is written again while the setting is on: at the next login, and within a session when
+-- the auction house opens or the route syncs, even when the route's need has not moved.
+local firstRun = AuctionClient()
+local deletedName = firstRun.ns.AuctionListName("First Aid")
+firstRun.EnterWorld()
+firstRun.Advance(0)
+equal(firstRun.listWrites, 1, "the first visit writes the list the route needs")
+local written = (firstRun.ns.db.auctionListSignatures or {})[deletedName]
+equal(type(written), "string", "and saves what the route needed when it wrote it")
+firstRun.shoppingLists[deletedName] = nil
+firstRun.Fire("AUCTION_HOUSE_SHOW")
+firstRun.Advance(0)
+equal(firstRun.listWrites, 2, "a list deleted mid-session is written again when the auction house opens")
+equal(#firstRun.shoppingLists[deletedName], 1, "with the route's need")
+
+local reloaded = AuctionClient({
+	routeTargets = { [FIRST_AID] = 80 },
+	trackedProfessions = { [FIRST_AID] = true },
+	auctionListSignatures = { [deletedName] = written },
+})
 reloaded.EnterWorld()
 reloaded.Advance(0)
-equal(reloaded.listWrites, 0, "a deleted list is not recreated while the need is unchanged")
-equal(reloaded.shoppingLists[deletedName], nil, "so it stays deleted")
-equal(reloaded.ns.KeptAuctionList(FIRST_AID, "First Aid"), nil, "and no page names it")
+equal(reloaded.listWrites, 1, "a deleted list is written again at login though the need is unchanged")
+equal(#reloaded.shoppingLists[deletedName], 1, "holding the route's need")
+reloaded.Fire("BAG_UPDATE_DELAYED")
+reloaded.Advance(0)
+equal(reloaded.listWrites, 1, "a list that is there and matches is not written again")
 reloaded.bags[SILK] = reloaded.ns.TrackedNeeds()[1].items[1].need - 1
 reloaded.Fire("BAG_UPDATE_DELAYED")
 reloaded.Advance(0)
-equal(reloaded.listWrites, 1, "and comes back once the route needs something else")
-equal(
-	reloaded.shoppingLists[deletedName] and reloaded.shoppingLists[deletedName][1],
-	"Linen Clothx1",
-	"with the new need"
-)
+equal(reloaded.listWrites, 2, "and follows the route when it needs something else")
+equal(reloaded.shoppingLists[deletedName][1], "Linen Clothx1", "with the new need")
 
 -- A direct recipe search can run independently of list maintenance.
 ns.db.auctionShoppingLists = false

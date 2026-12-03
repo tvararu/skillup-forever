@@ -282,9 +282,57 @@ local function AuctionSignature(missing)
 	return table.concat(parts, ",")
 end
 
--- A record is written only after SkillUp creates a list. Older demand signatures alone cannot
--- establish ownership, as they could be saved for somebody else's list; a list that still holds
--- exactly what that demand produces can.
+-- What SkillUp last wrote for each list name, kept with the character, for an Auctionator that cannot read its
+-- lists back. The field is new, so an older saved table has none until the first sync writes one.
+---@return table<string, string>
+local function SavedSignatures()
+	local saved = ns.db.auctionListSignatures
+	if type(saved) ~= "table" then
+		saved = {}
+		ns.db.auctionListSignatures = saved
+	end
+	return saved
+end
+
+-- Use the public API when available, scoped to this character's generated list names.
+local function RemoveAuctionLists()
+	local prefix = ns.AuctionListName("")
+	local api = Auctionator and Auctionator.API and Auctionator.API.v1
+	local delete = api and api.DeleteShoppingList
+	if not delete or not prefix or prefix == cleanedListsFor then
+		return
+	end
+
+	local saved = SavedSignatures()
+	local names = { [prefix .. "crafting"] = true }
+	for _, profession in pairs(ns.RouteProfessions()) do
+		names[prefix .. profession.name] = true
+	end
+	for name in pairs(saved) do
+		if name:sub(1, #prefix) == prefix then
+			names[name] = true
+		end
+	end
+	local complete = true
+	for name in pairs(names) do
+		local ok = true
+		local held, readable = ReadAuctionList(name)
+		if held or not readable then
+			ok = pcall(delete, CALLER, name)
+		end
+		if ok then
+			saved[name] = nil
+		else
+			complete = false
+		end
+	end
+	if complete then
+		cleanedListsFor = prefix
+	end
+end
+
+-- Brings one route's list to what it needs, writing only when Auctionator's copy differs: a login or reload
+-- leaves the Shopping tab alone (#714).
 ---@param name string
 ---@return SkillUpOwnedAuctionList?
 local function OwnedAuctionList(name)
@@ -419,9 +467,8 @@ function ns.WriteOwnedAuctionList(profession, searches, signature)
 	if not api.GetShoppingListItems then
 		return
 	end
-	local key = AuctionListKey(profession)
-	local preferred = ns.AuctionListName(profession)
-	if not (key and preferred) then
+	-- An Auctionator with no reader can only use the saved signature.
+	if not readable and saved[name] == signature then
 		return
 	end
 	local record = OwnedAuctionList(key)
@@ -524,7 +571,8 @@ function ns.KeptAuctionList(skillLine, profession)
 	end
 end
 
--- Keep every tracked route's Auctionator list up to date with what it still buys.
+-- Keep every tracked route's Auctionator list up to date with what it still buys, empties one it no longer needs,
+-- leaves a list Auctionator already holds alone, and writes a deleted one again while the setting is on.
 function ns.SyncAuctionShoppingLists()
 	if not KeepsAuctionLists() or not Auctionator.API.v1.GetShoppingListItems then
 		auctionLists = {}
@@ -537,40 +585,19 @@ function ns.SyncAuctionShoppingLists()
 	if waiting then
 		return
 	end
-	local active = {}
-	for _, entry in ipairs(tracked) do
-		local profession = entry.plan.profession.name
-		local key = AuctionListKey(profession)
-		if key then
-			active[key] = true
-			local missing = MissingFromAuction(entry.items)
-			local signature = AuctionSignature(missing)
-			if auctionLists[key] ~= signature then
-				local pending = auctionLists
-				pending[key] = signature
-				-- An older SkillUp's list is recognised by the names of what it held, so those load too.
-				local named = { unpack(missing) }
-				for _, item in ipairs(LegacyDemand(key) or {}) do
-					named[#named + 1] = item
-				end
-				if #named == 0 then
-					ns.WriteOwnedAuctionList(profession, {}, signature)
-				else
-					WithNames(named, function()
-						if pending == auctionLists and pending[key] == signature then
-							local searches = AuctionSearches(missing)
-							if searches then
-								ns.WriteOwnedAuctionList(profession, searches, signature)
-							end
-						end
-					end)
-				end
+	for _, entry in ipairs(ns.TrackedNeeds()) do
+		local name = ns.AuctionListName(entry.plan.profession.name)
+		local missing = MissingFromAuction(entry.items)
+		local signature = AuctionSignature(missing)
+		if name and auctionLists[name] == signature and #missing > 0 then
+			local held, readable = ReadAuctionList(name)
+			if readable and not held then
+				auctionLists[name] = nil
 			end
 		end
-	end
-	for key in pairs(auctionLists) do
-		if not active[key] then
-			auctionLists[key] = nil
+		if name and auctionLists[name] ~= signature then
+			auctionLists[name] = signature
+			SyncList(name, missing, signature)
 		end
 	end
 end
@@ -1526,4 +1553,8 @@ function ns.InitShopping()
 	end
 	ns.WhenEvent("BAG_UPDATE_DELAYED", OrderSettled)
 	ns.WhenEvent("MERCHANT_CLOSED", OrderSettled)
+	-- A list deleted in Auctionator's Shopping tab is back the next time the auction house opens.
+	ns.WhenEvent("AUCTION_HOUSE_SHOW", function()
+		ns.SyncAuctionShoppingLists()
+	end)
 end
