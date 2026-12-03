@@ -564,7 +564,7 @@ pageEnv.CreateFrame = function(_, _, _, template)
 	if template == "UICheckButtonTemplate" then
 		if not trackButton then
 			trackButton = frame
-		else
+		elseif not collect then
 			collect = frame
 		end
 		rawset(frame, "secure", true)

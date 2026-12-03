@@ -196,6 +196,17 @@ local function AddSkipHint(tooltip)
 	GameTooltip_AddInstructionLine(tooltip, L["Right-click to pin or skip this recipe."])
 end
 
+-- What one craft of a recipe sells for, as the route values it.
+---@param recipeID integer
+---@return SkillUpValue?
+local function CraftSale(recipeID)
+	if not ns.CraftCost then
+		return nil
+	end
+	local _, value = ns.CraftCost(recipeID)
+	return value
+end
+
 ---@param tooltip GameTooltip
 ---@param profession SkillUpProfession
 ---@param craft SkillUpPlanCraft
@@ -219,11 +230,20 @@ local function CraftTooltip(tooltip, profession, craft)
 	GameTooltip_AddBlankLineToTooltip(tooltip)
 	AddReagentLines(tooltip, recipeID, craft.crafts)
 	AddLine(tooltip, L["Cost"], Money(ns.StepCost(recipeID, craft.crafts, craft)))
-	if profession.skillLine == ns.OpenSkillLine() then
-		local info = C_TradeSkillUI.GetRecipeInfo(recipeID)
-		if (info and info.learned) or not ns.GamepadUI() then
-			GameTooltip_AddInstructionLine(tooltip, L["Click to open the recipe."])
-		end
+	local value = CraftSale(recipeID)
+	if value and value.copper > 0 then
+		local each = Money(value.copper / math.max(1, value.quantity or 1))
+		AddLine(
+			tooltip,
+			L["Sells for"],
+			string.format(
+				value.source == "vendor" and L["%s each (vendor)"] or L["%s each (AH)"],
+				each
+			)
+		)
+	end
+	if ns.IsLearned(recipeID) and profession.skillLine == ns.OpenSkillLine() then
+		GameTooltip_AddInstructionLine(tooltip, L["Click to open the recipe."])
 	end
 	AddSkipHint(tooltip)
 end
@@ -655,6 +675,10 @@ local function RenderRoute(list, plan)
 				or string.format(L["Skill %d to %d, %s"], craft.from, craft.to, money)
 			if craft.held then
 				detail = string.format(L["%s, uses materials you have"], detail)
+			end
+			local value = CraftSale(craft.recipeID)
+			if value and value.source == "auctionConfident" then
+				detail = string.format("%s, %s", detail, L["sell on AH"])
 			end
 			list:Add({
 				icon = RecipeIcon(craft.recipeID),
@@ -1375,7 +1399,12 @@ local function CreateHeader()
 			AddLine(tooltip, L["Reagents"], Money(self.money.buy))
 			AddLine(tooltip, L["Fees"], Money(self.money.fees))
 			if self.money.sells > 0 then
-				AddLine(tooltip, L["Sales"], Money(self.money.sells))
+				AddLine(GameTooltip, L["Sales"], Money(self.money.sells))
+				local auction = self.money.auctionSells or 0
+				if auction > 0 then
+					AddLine(GameTooltip, L["  on the auction house"], Money(auction))
+					AddLine(GameTooltip, L["  to vendors"], Money(self.money.sells - auction))
+				end
 			end
 			if self.money.unknown > 0 then
 				GameTooltip_AddNormalLine(
@@ -1411,6 +1440,7 @@ LayoutHeader = function()
 	local left = 76 + 180 + 16
 	local target = 10 + 40 + 16
 	local collect = page.Collect:GetWidth() + 4 + page.CollectLabel:GetStringWidth()
+	collect = collect + 12 + page.Resale:GetWidth() + 4 + page.ResaleLabel:GetStringWidth()
 	local available = math.max(1, page:GetWidth() - left - target - collect - 8)
 	page.Skill:SetWidth(math.max(1, math.min(page.Skill:GetStringWidth(), available)))
 	page.Skill:SetJustifyH("LEFT")
@@ -1530,6 +1560,34 @@ local function CreateButtons()
 	page.Collect = collect
 	page.CollectLabel = label
 
+	-- Crafts count at their AH price where two weeks of lows beat the vendor by enough to be sure; else the vendor.
+	local resale = CreateFrame("CheckButton", nil, page, "UICheckButtonTemplate") --[[@as CheckButton]]
+	resale:SetScript("OnShow", function(self)
+		self:SetChecked(ns.db.confidentAuction == true)
+	end)
+	resale:SetScript("OnClick", function(self)
+		ns.db.confidentAuction = self:GetChecked() == true
+		ns.Changed("settings")
+		Render()
+	end)
+	resale:SetScript("OnEnter", function(self)
+		GameTooltip:SetOwner(self, "ANCHOR_TOP")
+		GameTooltip_SetTitle(GameTooltip, L["Sell crafts on the auction house"])
+		-- luacheck: push no max line length
+		GameTooltip_AddNormalLine(
+			GameTooltip,
+			L["On, a craft counts at its auction price where the lowest prices of the last 14 days beat the vendor by 25% after the cut and deposit, and the route picks recipes by that value. Elsewhere it counts at the vendor price."]
+		)
+		-- luacheck: pop
+		GameTooltip:Show()
+	end)
+	resale:SetScript("OnLeave", GameTooltip_Hide)
+	local resaleLabel = resale:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+	resaleLabel:SetPoint("LEFT", resale, "RIGHT", 4, 0)
+	resaleLabel:SetText(L["AH resale"])
+	page.Resale = resale
+	page.ResaleLabel = resaleLabel
+
 	-- One click to the nearest vendor selling any vendor reagent the route still needs.
 	local vendor = CreateFrame("Button", nil, page, "SharedButtonSmallTemplate") --[[@as Button]]
 	vendor:SetSize(120, 22)
@@ -1604,6 +1662,7 @@ local function CreatePage()
 
 	-- The switch sits in the header row, right of the target it changes, clear of the Route heading.
 	page.Collect:SetPoint("LEFT", page.Target, "RIGHT", 16, 0)
+	page.Resale:SetPoint("LEFT", page.CollectLabel, "RIGHT", 12, 0)
 	-- One bottom row: Track at the route's bottom left with its label on the right, as the game's own
 	-- checkboxes and the Buy reagents switch read, and the actions right-aligned from the reagents' edge.
 	-- The footer sits below the inset seam with the checkbox centred on the action row, rather than hanging from the

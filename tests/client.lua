@@ -290,6 +290,7 @@ function Client.load(options)
 		craftable = 999, -- what C_TradeSkillUI.GetCraftableCount answers
 		cooldowns = {}, -- [recipeID] = seconds left on its cooldown, nil when ready
 		auction = {}, -- [itemID] = copper, as Auctionator last saw it
+		auctionHistory = {}, -- [itemID] = Auctionator.Database:GetPriceHistory's rows, newest first
 		auctionAge = 0, -- whole days
 		auctionAutoscan = nil, -- Auctionator's "scan when the auction house opens" option
 		shoppingLists = {}, -- [list name] = the searches Auctionator was last given
@@ -1592,22 +1593,9 @@ function Client.load(options)
 			end
 		end
 		G.Auctionator = {
-			FullScan = {
-				Events = { ScanStart = "full start", ScanComplete = "full complete", ScanFailed = "full failed" },
-			},
-			IncrementalScan = {
-				Events = {
-					ScanStart = "incremental start",
-					ScanComplete = "incremental complete",
-					ScanFailed = "incremental failed",
-				},
-			},
-			EventBus = {
-				Register = function(_, listener, events)
-					for _, event in ipairs(events) do
-						listeners[event] = listeners[event] or {}
-						table.insert(listeners[event], listener)
-					end
+			Database = {
+				GetPriceHistory = function(_, dbKey)
+					return c.auctionHistory[tonumber(dbKey)] or {}
 				end,
 			},
 			API = {

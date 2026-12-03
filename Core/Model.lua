@@ -274,8 +274,9 @@ end
 ---@param reagentCost number?
 ---@param crafts number
 ---@param timeCost number?
+---@param creditEvery boolean? every craft sells, as a confident AH sale does, so each one earns its gain
 ---@return number?
-function Model.RouteStepCost(netCost, reagentCost, crafts, timeCost)
+function Model.RouteStepCost(netCost, reagentCost, crafts, timeCost, creditEvery)
 	if not netCost then
 		return nil
 	end
@@ -283,7 +284,7 @@ function Model.RouteStepCost(netCost, reagentCost, crafts, timeCost)
 		return 0
 	end
 	local time = timeCost or 0
-	if netCost >= 0 then
+	if netCost >= 0 or creditEvery then
 		return (netCost + time) * crafts
 	end
 	local first = time
@@ -761,7 +762,8 @@ local function Rank(recipe, skill)
 		return math.huge, chance
 	end
 	local covered = Model.CoveredCrafts(thresholds, skill, skill + ups, ups, Model.ROUTE_CONFIDENCE)
-	local cost = Model.RouteStepCost(recipe.netCost, recipe.reagentCost, covered, Model.CRAFT_TIME_COST)
+	local cost =
+		Model.RouteStepCost(recipe.netCost, recipe.reagentCost, covered, Model.CRAFT_TIME_COST, recipe.confidentSale)
 	return (cost or 0) / ups, chance
 end
 
@@ -1011,7 +1013,7 @@ local function Planner(snapshot, ranks)
 		-- RouteStepCost takes one craft's money and multiplies it by the crafts, so the batch is divided back.
 		local each = crafts > 0 and batch / crafts or 0
 		local netCost = each - (recipe.value or 0)
-		local cost = Model.RouteStepCost(netCost, each, crafts, Model.CRAFT_TIME_COST)
+		local cost = Model.RouteStepCost(netCost, each, crafts, Model.CRAFT_TIME_COST, recipe.confidentSale)
 		return (cost or 0) / ups, chance
 	end
 

@@ -147,7 +147,7 @@
 ---@field SourceFactionUsable fun(faction: string?): boolean
 ---@field PlayerSide fun(): 'A'|'H'|nil
 ---@field RankHeld fun(rank: SkillUpRank): boolean
----@field PlanMoney fun(plan: SkillUpPlan): { buy: number, fees: number, sells: number, unknown: integer }
+---@field PlanMoney fun(plan: SkillUpPlan): { buy: number, fees: number, sells: number, auctionSells: number, unknown: integer }
 ---@field StepCost fun(recipeID: integer, crafts: number, craft?: SkillUpPlanCraft): number? What a step's crafts cost, every craft at its net
 ---@field CreateList fun(parent: Frame): SkillUpList
 ---@field NextCraft fun(plan: SkillUpPlan): SkillUpCraft
@@ -341,6 +341,7 @@
 ---@field rowCost 'skillup'|'craft'
 ---@field priceSource 'auctionator'|'tsm'|'ahdb'|'naowh'|'foreverledger'
 ---@field craftValue 'none'|'vendor'|'auction'|'sale'
+---@field confidentAuction boolean
 ---@field valueGathered boolean
 ---@field gatheredValueSeen boolean
 ---@field auctionOnly boolean
@@ -460,6 +461,7 @@ SkillUpForeverDB = nil
 ---@field spare? number How many held units that is charged for, the last to be used; all of them when nil.
 
 ---@class SkillUpCandidate
+---@field confidentSale? boolean Its crafts count as confident AH sales, so every craft earns its gain.
 ---@field stockSensitive? boolean
 ---@field gatherableUnknown? false|"gather"|"auction" Why a recipe with no known cost still plans (Plan.lua GatherableUnknown).
 ---@field recipeID integer
@@ -687,7 +689,7 @@ SkillUpForeverDB = nil
 
 --- Where a craft's value came from: the vendor's sell price, an auction listing, or TradeSkillMaster's regional
 --- sale average. "sale" is the region's average sale and purchase price, never this character's own sales.
----@alias SkillUpValueSource 'vendor'|'auction'|'sale'
+---@alias SkillUpValueSource 'vendor'|'auction'|'sale'|'auctionConfident'
 
 ---@class SkillUpValue
 ---@field copper number
@@ -1084,7 +1086,7 @@ SkillUpForeverDB = nil
 ---@field Hi number
 
 ---@class SkillUpRouteMoney : Frame
----@field money? { buy: number, fees: number, sells: number, unknown: integer }
+---@field money? { buy: number, fees: number, sells: number, auctionSells: number, unknown: integer }
 ---@field unpriced? integer
 
 -- The route's read-only count: the client's count box, with the spinner's arrows present but hidden.
@@ -1105,6 +1107,8 @@ SkillUpForeverDB = nil
 ---@field TrackLabel FontString
 ---@field Collect CheckButton
 ---@field CollectLabel FontString
+---@field Resale CheckButton
+---@field ResaleLabel FontString
 ---@field collectChanges boolean? whether the Buy reagents switch changes the route last drawn
 ---@field Vendor Button
 ---@field ShoppingList Button

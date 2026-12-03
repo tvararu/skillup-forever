@@ -731,9 +731,9 @@ local function MerchantPurchases()
 	return purchases
 end
 
--- The Reagents page lists what to buy. Purchases go through the native Merchant tab because
--- BuyMerchantItem is protected and addon calls can block the player's own purchases (#327).
--- Stock content is hidden by alpha so Blizzard keeps control of what is shown.
+-- The Reagents page lists what to buy and buys it on the player's click. BuyMerchantItem is not protected on
+-- this client; #327 was the Craft button's /run macro. Stock content is hidden by alpha so Blizzard keeps
+-- control of what is shown.
 
 ---@class SkillUpMerchantItemButton : Button
 ---@field icon Texture # The intrinsic ItemButton's icon; the older ItemButtonTemplate calls it Icon.
@@ -779,6 +779,53 @@ local merchantSelected = false
 ---@type {index: integer, count: integer, cost: number}[]
 local merchantPurchases = {}
 local merchantPageIndex, merchantPageCount = 1, 1
+---@type Button?
+local buyAllButton
+-- Set by a click until the bags show what it bought, so a second click cannot place the same order again.
+---@type table?
+local ordered
+local ORDER_TIMEOUT = 3
+
+-- BuyMerchantItem counts units, priced per merchant stack, and takes at most GetMerchantItemMaxStack units a call.
+local function BuyAll()
+	if ordered then
+		return
+	end
+	local purchases = MerchantPurchases()
+	local cost = 0
+	for _, purchase in ipairs(purchases) do
+		cost = cost + purchase.cost
+	end
+	if #purchases == 0 then
+		return
+	end
+	if cost > GetMoney() then
+		ns.Print(L["not enough money for every missing reagent here."])
+		return
+	end
+	for _, purchase in ipairs(purchases) do
+		local info = C_MerchantFrame.GetItemInfo(purchase.index)
+		local stack = (info and info.stackCount) or 1
+		local perCall = math.max(math.floor(GetMerchantItemMaxStack(purchase.index) / stack), 1) * stack
+		local remaining = purchase.count
+		while remaining > 0 do
+			local count = math.min(remaining, perCall)
+			BuyMerchantItem(purchase.index, count)
+			remaining = remaining - count
+		end
+	end
+	local order = {}
+	ordered = order
+	if buyAllButton then
+		buyAllButton:SetEnabled(false)
+	end
+	C_Timer.After(ORDER_TIMEOUT, function()
+		if ordered == order then
+			ordered = nil
+			ns.Changed("merchant")
+		end
+	end)
+end
 
 ---@type fun(selected: boolean)
 local SelectMerchantTab
@@ -934,7 +981,13 @@ local function EnsureMerchantFrames()
 	ns.WireTabTooltip(merchantTab)
 	merchantTab:SetID(3)
 	merchantTab:SetText(L["Reagents"])
-	merchantTab:SetPoint("LEFT", _G["MerchantFrameTab2"], "RIGHT", -16, 0)
+	-- The same gap Blizzard leaves between Merchant and Buyback, top-aligned so the taller selected art grows down.
+	local tab1, tab2 = _G["MerchantFrameTab1"], _G["MerchantFrameTab2"]
+	local gap = 3
+	if tab1 and tab2 and tab1:GetRight() and tab2:GetLeft() then
+		gap = tab2:GetLeft() - tab1:GetRight()
+	end
+	merchantTab:SetPoint("TOPLEFT", tab2, "TOPRIGHT", gap, 0)
 	merchantTab:SetScript("OnClick", function()
 		SelectMerchantTab(true)
 	end)
@@ -973,11 +1026,9 @@ local function EnsureMerchantFrames()
 		merchantPage.Items[index] = cell
 	end
 
-	local hint = merchantPage:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
-	hint:SetPoint("BOTTOMLEFT", merchantPage, "BOTTOMLEFT", CELL_INSET, 33)
-	hint:SetPoint("BOTTOMRIGHT", merchantPage, "BOTTOMRIGHT", -CELL_INSET, 33)
-	hint:SetJustifyH("CENTER")
-	hint:SetText(L["Buy these items on the Merchant tab."])
+	buyAllButton = CreateFrame("Button", "SkillUpForeverMerchantBuyAll", merchantPage, "SharedButtonSmallTemplate") --[[@as Button]]
+	buyAllButton:SetPoint("BOTTOM", merchantPage, "BOTTOM", 0, 30)
+	buyAllButton:SetScript("OnClick", BuyAll)
 end
 
 -- The page shows what the merchant sells that the routes still need, with the price for each quantity.
@@ -1040,6 +1091,14 @@ local function RefreshMerchant()
 	end
 	EnsureMerchantFrames()
 	RenderMerchantPage()
+	local cost = 0
+	for _, purchase in ipairs(purchases) do
+		cost = cost + purchase.cost
+	end
+	---@cast buyAllButton Button
+	buyAllButton:SetText(string.format(L["Buy all  %s"], C_CurrencyInfo.GetCoinTextureString(cost)))
+	buyAllButton:SetSize(buyAllButton:GetTextWidth() + 32, 22)
+	buyAllButton:SetEnabled(not ordered)
 	---@cast merchantTab Button
 	merchantTab:Show()
 	if merchantSelected then
@@ -1462,10 +1521,9 @@ end
 function ns.InitShopping()
 	CreateModule()
 	ns.WhenStale("tracker", RefreshTracker)
-	ns.WhenEvent("AUCTION_HOUSE_CLOSED", function()
-		if keptListsDeferred then
-			keptListsDeferred = false
-			ns.SyncAuctionShoppingLists()
-		end
-	end)
+	local function OrderSettled()
+		ordered = nil
+	end
+	ns.WhenEvent("BAG_UPDATE_DELAYED", OrderSettled)
+	ns.WhenEvent("MERCHANT_CLOSED", OrderSettled)
 end

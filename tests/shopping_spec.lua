@@ -178,10 +178,9 @@ equal(tab.text, "Reagents", "named for the reagents")
 equal(tab.template, "PanelTabButtonTemplate", "in the template the merchant's own tabs inherit")
 -- It sits in the merchant's row exactly as its own tabs do: after Buyback, at the same gap.
 local tabAnchor = tab.points[1]
-equal(tabAnchor[1], "LEFT", "the Reagents tab follows the stock tabs")
+equal(tabAnchor[1], "TOPLEFT", "the Reagents tab follows the stock tabs, top-aligned")
 equal(tabAnchor[2], c.G.MerchantFrameTab2, "after Buyback")
-equal(tabAnchor[3], "RIGHT", "from its right edge")
-equal(tabAnchor[4], -16, "at the stock tabs' own gap")
+equal(tabAnchor[3], "TOPRIGHT", "from its right edge")
 equal(tabAnchor[5], 0, "on the same line")
 equal(tab.shown, true, "a known merchant stack shows the tab")
 equal(page.shown, false, "its page waits for the tab")
@@ -223,19 +222,9 @@ equal(cell.name:GetText(), "Linen Cloth", "with its name")
 equal(cell.price:GetText(), "200c", "and the cost of whole stacks")
 equal(cell.icon, cell.button.icon, "and its icon, from the template's own icon region")
 equal(cell.icon.texture, 1234, "with the item's texture")
-local hint
-for _, child in ipairs(page.children) do
-	if child:GetText() == "Buy these items on the Merchant tab." then
-		hint = child
-		break
-	end
-end
-equal(hint ~= nil, true, "the page says where to buy")
-equal(hint.points[2][3], "BOTTOMLEFT", "the hint spans the page from the left")
-equal(hint.points[1][3], "BOTTOMRIGHT", "the hint spans the page to the right")
-equal(hint.scripts.OnClick, nil, "the hint offers no purchase action")
 equal(cell.button.scripts.OnClick, nil, "the reagent cells offer no purchase action")
-equal(rawget(c.G, "SkillUpForeverMerchantBuyAll"), nil, "the redundant Buy all control is gone")
+local buyAll = rawget(c.G, "SkillUpForeverMerchantBuyAll")
+equal(buyAll ~= nil and buyAll.shown ~= false, true, "the page offers Buy all")
 c.bags[SILK] = c.bags[SILK] + 5
 c.Fire("BAG_UPDATE_DELAYED")
 c.Advance(0)

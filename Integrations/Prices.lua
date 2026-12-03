@@ -1794,6 +1794,72 @@ local function ItemValue(sell, market, source)
 	return vendor, vendor and "vendor" or nil
 end
 
+-- A price the auction house has held for two weeks, for crafts sold there rather than vendored. Auctionator's
+-- database is internal, not its v1 API, so any read that fails means vendor.
+local CONFIDENT_DAYS = 14
+local CONFIDENT_MIN_DAYS = 4
+local CONFIDENT_PERCENTILE = 0.25
+local CONFIDENT_MARGIN = 1.25
+local DEPOSIT_24H = 0.30
+---@type table<integer, number|false>
+local confidentCache = {}
+
+---@param itemID integer
+---@return table[]?
+local function AuctionHistory(itemID)
+	local db = type(Auctionator) == "table" and rawget(Auctionator, "Database")
+	if type(db) ~= "table" or type(db.GetPriceHistory) ~= "function" then
+		return nil
+	end
+	local ok, rows = pcall(db.GetPriceHistory, db, tostring(itemID))
+	if not ok or type(rows) ~= "table" then
+		return nil
+	end
+	return rows
+end
+
+-- The 25th percentile of the last 14 days' lowest prices, after the cut and one 24 hour deposit, when it beats
+-- the vendor by 25%. Nil means sell to the vendor.
+---@param itemID integer
+---@return number?
+local function ConfidentAuctionValue(itemID)
+	local cached = confidentCache[itemID]
+	if cached ~= nil then
+		return cached or nil
+	end
+	local result = false
+	local rows = AuctionHistory(itemID)
+	local sell = SellPrice(itemID) or 0
+	if rows then
+		local newest
+		for _, row in ipairs(rows) do
+			local day = type(row) == "table" and tonumber(row.rawDay)
+			if day and (not newest or day > newest) then
+				newest = day
+			end
+		end
+		local lows = {}
+		for _, row in ipairs(rows) do
+			local day = type(row) == "table" and tonumber(row.rawDay)
+			local low = type(row) == "table" and tonumber(row.minSeen)
+			if newest and day and low and low > 0 and day > newest - CONFIDENT_DAYS then
+				lows[#lows + 1] = low
+			end
+		end
+		if #lows >= CONFIDENT_MIN_DAYS then
+			table.sort(lows)
+			local floor = lows[math.max(1, math.ceil(#lows * CONFIDENT_PERCENTILE))]
+			local net = floor * (1 - AUCTION_CUT) - sell * DEPOSIT_24H
+			if net > 0 and net >= sell * CONFIDENT_MARGIN then
+				result = net
+			end
+		end
+	end
+	confidentCache[itemID] = result
+	return result or nil
+end
+ns.ConfidentAuctionValue = ConfidentAuctionValue
+
 -- What one craft sells for: { copper, source, quantity }, or nil when it counts for nothing. The
 -- second result is true when that is only because no price is known (yet). The sale mode asks only for the
 -- regional sale average, never for a listing: a missing sale falls back to the vendor, or stays unknown.
@@ -1809,7 +1875,18 @@ local function CraftValue(recipeID)
 	if mode == "none" then
 		return nil
 	end
-	local sell = ObservedSellPrice(output.itemID)
+	local sell = SellPrice(output.itemID)
+	if ns.db.confidentAuction then
+		local confident = ConfidentAuctionValue(output.itemID)
+		if confident then
+			return {
+				copper = confident * output.quantity,
+				source = "auctionConfident",
+				quantity = output.quantity,
+				volume = TradeSkillMasterSoldPerDay(output.itemID),
+			}
+		end
+	end
 	---@type number?
 	local market = nil
 	---@type 'auction'|'sale'?
@@ -2090,11 +2167,9 @@ function ns.InitPrices()
 		stockVendors, limitedQuotes = {}, {}
 		ResetCraftCosts()
 	end)
-	ns.WhenStale("prices", function(priceItems)
-		if not priceItems then
-			auctionQuotes = { preferred = {}, auctionator = {} }
-		end
-		priceCache, linearCosts, stockVendors, limitedQuotes, sellQuotes = {}, {}, {}, {}, {}
+	ns.WhenStale("prices", function()
+		priceCache, linearCosts, stockVendors, limitedQuotes = {}, {}, {}, {}
+		confidentCache = {}
 		professions = nil
 		ResetCraftCosts()
 	end)

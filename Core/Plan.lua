@@ -489,6 +489,7 @@ local function Candidate(recipeID, thresholds, snapshot)
 		stockSensitive = (netCost ~= nil or unknown) and ns.RecipeUsesStock and ns.RecipeUsesStock(recipeID),
 		reagents = PricedReagents(recipeID, reagents, held),
 		value = value and value.copper or nil,
+		confidentSale = value ~= nil and value.source == "auctionConfident",
 		preference = ns.PinPreference(recipeID),
 		skillUps = ns.RecipeSkillUps and ns.RecipeSkillUps(recipeID) or 1,
 	}
@@ -680,6 +681,7 @@ local function Trainable(profession, snapshot)
 					),
 					reagents = PricedReagents(recipeID, reagents, snapshot),
 					value = value and value.copper or nil,
+					confidentSale = value ~= nil and value.source == "auctionConfident",
 					preference = ns.PinPreference(recipeID),
 					fee = training[1],
 					skillUps = ns.RecipeSkillUps and ns.RecipeSkillUps(recipeID) or 1,
@@ -1525,7 +1527,7 @@ end
 -- still to pay, what its crafts sell for, and how many needed reagents no price covers. A held book is not
 -- bought again, and an unpriced reagent is counted rather than dropped from a lower total (#567).
 ---@param plan SkillUpPlan
----@return { buy: number, fees: number, sells: number, unknown: integer }
+---@return { buy: number, fees: number, sells: number, auctionSells: number, unknown: integer }
 function ns.PlanMoney(plan)
 	local stockSensitive = false
 	for _, craft in ipairs(plan.crafts or {}) do
@@ -1578,12 +1580,17 @@ function ns.PlanMoney(plan)
 			fees = fees + rank.fee
 		end
 	end
-	local sells = 0
+	local sells, auctionSells = 0, 0
 	for _, craft in ipairs(plan.crafts or {}) do
 		local _, value = RecipeCosts(craft.recipeID)
-		sells = sells + StepSales(craft.recipeID, craft.crafts, value, craft.reused)
+		if value then
+			sells = sells + value.copper * craft.crafts
+			if value.source == "auctionConfident" then
+				auctionSells = auctionSells + value.copper * craft.crafts
+			end
+		end
 	end
-	return { buy = buy, fees = fees, sells = sells, unknown = unknown }
+	return { buy = buy, fees = fees, sells = sells, auctionSells = auctionSells, unknown = unknown }
 end
 
 -- The order the plan is walked in: each rank once the route passes the cap below it, a recipe's

@@ -39,6 +39,7 @@ local DEFAULTS = {
 	rowCost = "skillup", -- "skillup" (cost per skill-up) or "craft" (net per craft)
 	priceSource = "auctionator", -- the auction addon whose price wins when both are installed; the other fills gaps
 	craftValue = "vendor",
+	confidentAuction = false, -- credit a craft at its AH price where two weeks of lows beat the vendor by 25%
 	valueGathered = true, -- a reagent you gather costs what it would sell for, not nothing
 	gatheredValueSeen = false, -- the sale-value default has reached this player once (#807)
 	auctionOnly = false, -- a self-supplied reagent costs a market price, and is unpriced when none is known
