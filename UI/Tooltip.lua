@@ -970,7 +970,7 @@ local MINING = 186
 
 -- What one ore is worth smelted and sold, by item: the bars it makes at their auction price, less any other
 -- reagent bought at its own, so it reads beside Auctionator's "Auction" line for the ore.
----@type table<integer, { name: string, copper: number }[]>
+---@type table<integer, number[]>
 local smeltValues = {}
 -- The smelting recipes, by the items they take, read once from the bundled recipes.
 ---@type table<integer, integer[]>?
@@ -996,7 +996,7 @@ local function SmeltsOf(itemID)
 end
 
 ---@param itemID integer
----@return { name: string, copper: number }[]
+---@return number[]
 local function SmeltValues(itemID)
 	local cached = smeltValues[itemID]
 	if cached then
@@ -1018,10 +1018,7 @@ local function SmeltValues(itemID)
 			end
 		end
 		if value and value > 0 and ores > 0 then
-			values[#values + 1] = {
-				name = C_Item.GetItemNameByID(output.itemID) or string.format(L["item %d"], output.itemID),
-				copper = value / ores,
-			}
+			values[#values + 1] = value / ores
 		end
 	end
 	smeltValues[itemID] = values
@@ -1044,16 +1041,53 @@ local function StackCount(data)
 	return okCount and type(count) == "number" and count > 0 and count or 1
 end
 
+-- Auctionator's own rule for its Vendor and Auction lines: the stack on Shift, or the reverse when its
+-- "stack price on Shift" option is off.
+---@return boolean
+local function ShowStack()
+	local shift = IsShiftKeyDown() and true or false
+	local config = type(Auctionator) == "table" and rawget(Auctionator, "Config")
+	if type(config) == "table" and type(config.Get) == "function" and type(config.Options) == "table" then
+		local ok, stackOnShift = pcall(config.Get, config.Options.SHIFT_STACK_TOOLTIPS)
+		if ok and stackOnShift == false then
+			return not shift
+		end
+	end
+	return shift
+end
+
+-- Auctionator's padded coins when it is there, so the line lines up with its own.
+---@param copper number
+---@return string
+local function PaddedMoney(copper)
+	local utilities = type(Auctionator) == "table" and rawget(Auctionator, "Utilities")
+	local pad = type(utilities) == "table" and utilities.CreatePaddedMoneyString
+	if type(pad) == "function" then
+		local ok, text = pcall(pad, copper)
+		if ok and type(text) == "string" then
+			return text
+		end
+	end
+	return Money(copper)
+end
+
 ---@param tooltip GameTooltip
 ---@param itemID integer
----@param count integer
-local function DrawSmelt(tooltip, itemID, count)
-	for _, value in ipairs(SmeltValues(itemID)) do
-		local label = string.format(L["Smelted (%s)"], value.name)
-		if count > 1 then
-			label = string.format(L["%s x%d"], label, count)
-		end
-		tooltip:AddDoubleLine(label, Money(value.copper * count), 1, 0.82, 0, 1, 1, 1)
+---@param data TooltipData
+local function DrawSmelt(tooltip, itemID, data)
+	local values = SmeltValues(itemID)
+	if #values == 0 then
+		return
+	end
+	local stack = ShowStack()
+	local count = stack and StackCount(data) or 1
+	local countText = ""
+	if stack then
+		-- LIGHTBLUE_FONT_COLOR, which Auctionator wraps its count in.
+		countText = "|cff87abff x" .. count .. "|r"
+	end
+	for _, each in ipairs(values) do
+		tooltip:AddDoubleLine(L["Smelted"] .. countText, "|cffffffff" .. PaddedMoney(each * count) .. "|r")
 	end
 end
 
@@ -1205,7 +1239,7 @@ local function AddUses(tooltip, data)
 		GameTooltip_AddNormalLine(tooltip, craftPrice)
 	end
 	if ns.db.smeltTooltip then
-		DrawSmelt(tooltip, itemID, StackCount(data))
+		DrawSmelt(tooltip, itemID, data)
 	end
 	drawn[tooltip] = {
 		itemID = itemID,

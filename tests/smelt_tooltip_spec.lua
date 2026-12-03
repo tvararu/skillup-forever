@@ -37,6 +37,10 @@ c.items[STEEL] = { name = "Steel Bar" }
 local posts = c.postCalls[G.Enum.TooltipDataType.Item]
 local post = posts[#posts]
 G.C_CurrencyInfo.GetCoinTextureString = tostring
+local shift = false
+G.IsShiftKeyDown = function()
+	return shift
+end
 
 local function Tooltip()
 	local tooltip = {
@@ -48,7 +52,10 @@ local function Tooltip()
 			self[script] = hook
 		end,
 		AddDoubleLine = function(self, left, right)
-			table.insert(self.lines, left .. " = " .. right)
+			local function Plain(text)
+				return (text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""))
+			end
+			table.insert(self.lines, Plain(left) .. " = " .. Plain(right))
 		end,
 	}
 	return tooltip
@@ -58,7 +65,7 @@ c.auction[BAR] = 300
 c.AuctionatorScan()
 local tip = Tooltip()
 post(tip, { id = ORE })
-equal(tip.lines[1], "Smelted (Thorium Bar) = 300", "an ore is worth its bar")
+equal(tip.lines[1], "Smelted = 300", "an ore is worth its bar")
 equal(#tip.lines, 1, "a non-mining recipe adds no line")
 
 local none = Tooltip()
@@ -69,7 +76,7 @@ c.auction[DARK_BAR] = 4000
 c.AuctionatorScan()
 local dark = Tooltip()
 post(dark, { id = DARK_ORE })
-equal(dark.lines[1], "Smelted (Dark Iron Bar) = 500", "eight ores share one bar's price")
+equal(dark.lines[1], "Smelted = 500", "eight ores share one bar's price")
 
 local bar = Tooltip()
 post(bar, { id = BAR })
@@ -78,7 +85,7 @@ c.auction[STEEL], c.auction[COAL] = 900, 100
 c.AuctionatorScan()
 bar = Tooltip()
 post(bar, { id = BAR })
-equal(bar.lines[1], "Smelted (Steel Bar) = 800", "other reagents are bought at their own price")
+equal(bar.lines[1], "Smelted = 800", "other reagents are bought at their own price")
 
 G.C_Item.GetItemLocation = function()
 	return {
@@ -90,9 +97,23 @@ end
 G.C_Item.GetStackCount = function()
 	return 5
 end
+local single = Tooltip()
+post(single, { id = ORE, guid = "Item-1-0-1" })
+equal(single.lines[1], "Smelted = 300", "without Shift a stack shows one ore, like Auctionator")
+shift = true
 local stack = Tooltip()
 post(stack, { id = ORE, guid = "Item-1-0-1" })
-equal(stack.lines[1], "Smelted (Thorium Bar) x5 = 1500", "a stack shows its total, like Auctionator")
+equal(stack.lines[1], "Smelted x5 = 1500", "Shift shows the stack's total")
+G.Auctionator.Config = {
+	Options = { SHIFT_STACK_TOOLTIPS = "shift_stack_tooltips" },
+	Get = function()
+		return false
+	end,
+}
+local reversed = Tooltip()
+post(reversed, { id = ORE, guid = "Item-1-0-1" })
+equal(reversed.lines[1], "Smelted = 300", "Auctionator's stack-off-Shift option reverses it")
+shift = false
 
 c.SetSetting("smeltTooltip", false)
 local off = Tooltip()
