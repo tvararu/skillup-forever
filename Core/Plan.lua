@@ -973,6 +973,7 @@ local function SplitAtRank(segments, rank, modifier)
 					fromSkill = splitAt,
 					toSkill = segment.toSkill,
 					skillUps = segment.skillUps,
+					locked = segment.locked,
 				}
 				rest.crafts =
 					ns.Model.CoveredCrafts(thresholds, splitAt, segment.toSkill, ups, ns.Model.ROUTE_CONFIDENCE)
@@ -1769,7 +1770,7 @@ end
 local function BudgetAll(segments, restockCost)
 	local budgeted = {}
 	for _, segment in ipairs(segments) do
-		if not segment.fixed then
+		if not (segment.fixed or segment.locked) then
 			budgeted[#budgeted + 1] = segment
 		end
 	end
@@ -1793,7 +1794,7 @@ local function SettleCredit(skillLine, segments, expanded)
 	local candidates = {}
 	for index, segment in ipairs(segments) do
 		local span = segment.toSkill - segment.fromSkill
-		if not segment.fixed and span > 1 and #OwnMakes(skillLine, expanded[index]) > 0 then
+		if not (segment.fixed or segment.locked) and span > 1 and #OwnMakes(skillLine, expanded[index]) > 0 then
 			candidates[#candidates + 1] = { index = index, lo = 0, hi = span - 1 }
 		end
 	end
@@ -1894,12 +1895,12 @@ local function Finish(profession, target, route, queue)
 	local restockCost = ns.db and ns.db.restockCost or 0
 	-- Credit comes only from this step's own sub-crafts, settled here.
 	for _, segment in ipairs(route.segments) do
-		segment.subcraftSkill = nil
+		segment.subcraftSkill = segment.locked and segment.subcraftSkill or nil
 	end
 	-- Reuse the model's budget unless a rank split changed its segments. Rebuilding a held route has no
 	-- prior completion result, so it also budgets the current segments here.
 	local completion = route.completion
-	if completion == nil or #route.segments ~= segmentCount then
+	if not route.locked and (completion == nil or #route.segments ~= segmentCount) then
 		for _, segment in ipairs(route.segments) do
 			segment.thresholds = ns.Model.Get(segment.recipeID)
 			segment.reagentCost = RecipeCosts(segment.recipeID)
@@ -2040,9 +2041,28 @@ local plans = {}
 ---@field epoch integer The plan drop it was planned under.
 ---@field recipes integer The recipe change it was planned under.
 ---@field replace? boolean The player explicitly requested a new route.
+---@field record? SkillUpFixedRoute The steps as planned, which a fixed route is always drawn from.
+---@field heldKey? string What the fixed route's plan was last drawn for.
+
+-- A route as it was planned, in plain values that can be saved.
+---@class SkillUpFixedRoute
+---@field version integer
+---@field base number
+---@field target number
+---@field reached number
+---@field completion number?
+---@field stopReason string?
+---@field choices string
+---@field queue table<integer, integer>
+---@field unpriced integer[]
+---@field crafts { recipeID: integer, from: number, to: number, crafts: number, credit: number, fixed: boolean? }[]
+---@field training { recipeID: integer, usedAt: number }[]
+---@field queued SkillUpPlanQueued[]
 
 ---@type table<integer, SkillUpFollowedRoute>
 local committed = {}
+
+local FixedRoutes
 
 FollowedNeeds = function(profession)
 	local kept = committed[profession.skillLine]
@@ -2103,7 +2123,7 @@ local function DropPlan(skillLine, profession)
 	end
 	local kept = committed[skillLine]
 	if kept then
-		kept.epoch = -1
+		kept.epoch, kept.heldKey = -1, nil
 	end
 	if enteredWorld and profession then
 		Queue(skillLine)
@@ -2145,8 +2165,21 @@ ns.WhenStaleObserver("schematics", function()
 end)
 
 ns.WhenStale("replan", function()
+	if ns.db.fixedPlan and not ns.replanAsked then
+		return
+	end
 	local skillLine = ns.RoutePriceUpdateSkillLine()
 	local professions = ns.RouteProfessions()
+	local routes = ns.db.fixedPlan and FixedRoutes()
+	if routes then
+		if skillLine then
+			routes[skillLine] = nil
+		else
+			for id in pairs(routes) do
+				routes[id] = nil
+			end
+		end
+	end
 	if skillLine then
 		DropPlan(skillLine, professions[skillLine])
 		local kept = committed[skillLine]
@@ -2332,6 +2365,297 @@ local function SameSteps(a, b)
 	return true
 end
 
+local FIXED_VERSION = 1
+
+-- What a fixed route's plan is drawn from, its record and the bags aside: where the player stands, prices and the queue.
+---@param profession SkillUpProfession
+---@return string
+local function HeldKey(profession)
+	return table.concat({
+		profession.skill,
+		profession.base,
+		profession.max,
+		planEpoch,
+		recipeEpoch,
+		QueueKey(profession.skillLine),
+	}, ":")
+end
+
+---@param entry SkillUpPlanQueued
+---@return SkillUpPlanQueued
+local function CopyQueued(entry)
+	local copy = {}
+	for field, value in pairs(entry) do
+		copy[field] = value
+	end
+	return copy
+end
+
+-- What the player chose that a route is planned from, the queue aside: once it moves, Replan has something to do.
+---@param skillLine integer
+---@return string
+local function Choices(skillLine)
+	local parts = {
+		tostring(ns.db.routeTargets[skillLine] or ""),
+		ns.CollectMode(),
+		tostring(ns.db.confidentAuction == true),
+		tostring(ns.db.craftValue),
+	}
+	for _, list in ipairs({ ns.PinnedRecipes(skillLine), ns.SkippedRecipes(skillLine) }) do
+		local ids = {}
+		for index, recipe in ipairs(list) do
+			ids[index] = recipe.recipeID
+		end
+		parts[#parts + 1] = table.concat(ids, ",")
+	end
+	return table.concat(parts, ":")
+end
+
+-- This character's saved fixed routes, by skill line.
+---@param create boolean?
+---@return table<integer, SkillUpFixedRoute>?
+FixedRoutes = function(create)
+	local key = ns.CharacterKey()
+	if not key then
+		return nil
+	end
+	if create and not ns.db.fixedPlans[key] then
+		ns.db.fixedPlans[key] = {}
+	end
+	return ns.db.fixedPlans[key]
+end
+
+-- Writes a plan down as the fixed route, or nothing when it has no craft to hold on to.
+---@param skillLine integer
+---@param plan SkillUpPlan
+---@return SkillUpFixedRoute?
+local function Record(skillLine, plan)
+	local routes = FixedRoutes(true)
+	if #plan.crafts == 0 then
+		if routes then
+			routes[skillLine] = nil
+		end
+		return nil
+	end
+	---@type SkillUpFixedRoute
+	local record = {
+		version = FIXED_VERSION,
+		base = plan.profession.base,
+		target = plan.target,
+		reached = plan.reached,
+		completion = plan.completion,
+		stopReason = plan.stopReason,
+		choices = Choices(skillLine),
+		queue = {},
+		unpriced = {},
+		crafts = {},
+		training = {},
+		queued = {},
+	}
+	for _, entry in ipairs(ns.QueuedCrafts(skillLine)) do
+		record.queue[entry.recipeID] = entry.count
+	end
+	for index, recipeID in ipairs(plan.unpricedRecipes) do
+		record.unpriced[index] = recipeID
+	end
+	for index, craft in ipairs(plan.crafts) do
+		record.crafts[index] = {
+			recipeID = craft.recipeID,
+			from = StepStart(craft),
+			to = craft.to,
+			crafts = craft.crafts,
+			credit = craft.subcraftSkill or 0,
+			fixed = craft.fixed,
+		}
+	end
+	for index, step in ipairs(plan.training) do
+		record.training[index] = { recipeID = step.recipeID, usedAt = step.usedAt }
+	end
+	for index, entry in ipairs(plan.queued or {}) do
+		record.queued[index] = CopyQueued(entry)
+	end
+	if routes then
+		routes[skillLine] = record
+	end
+	return record
+end
+
+-- A saved route this build can still draw: every recipe on it is still in the data.
+---@param record SkillUpFixedRoute?
+---@return boolean
+local function Drawable(record)
+	if type(record) ~= "table" or record.version ~= FIXED_VERSION then
+		return false
+	end
+	for _, steps in ipairs({ record.crafts, record.training }) do
+		for _, step in ipairs(steps) do
+			if not ns.RecipeData[step.recipeID] then
+				return false
+			end
+		end
+	end
+	return true
+end
+
+-- The queue as the fixed route shows it: what it placed, counted down, then what waits for Replan.
+---@param skillLine integer
+---@param record SkillUpFixedRoute
+---@return SkillUpPlanQueued[]?
+local function FixedQueue(skillLine, record)
+	local placed, list = {}, {}
+	for _, entry in ipairs(record.queued) do
+		placed[entry.recipeID] = entry
+	end
+	for index, entry in ipairs(ns.QueuedCrafts(skillLine)) do
+		local shown = placed[entry.recipeID] and CopyQueued(placed[entry.recipeID])
+			or { recipeID = entry.recipeID, placed = false }
+		shown.count = entry.count
+		shown.waiting = entry.count > (record.queue[entry.recipeID] or 0) or nil
+		list[index] = shown
+	end
+	return #list > 0 and list or nil
+end
+
+-- The fixed route from where the player now stands. Steps passed drop off, the one under way counts down and the
+-- queue's crafts follow the queue; the recipes, their order and every later step stay as they were planned.
+---@param profession SkillUpProfession
+---@param record SkillUpFixedRoute
+---@return SkillUpPlan
+local function DrawFixed(profession, record)
+	local base, modifier = profession.base, profession.modifier
+	local segments, used = {}, {}
+	for _, craft in ipairs(record.crafts) do
+		local crafts = craft.crafts
+		if craft.fixed then
+			crafts = math.min(crafts, ns.QueuedCount(craft.recipeID))
+		end
+		if crafts > 0 and (craft.to > base or craft.fixed) then
+			local from, to, credit = math.max(craft.from, base), craft.to, craft.credit
+			to = math.max(from, to)
+			local ups = ns.RecipeSkillUps and ns.RecipeSkillUps(craft.recipeID) or 1
+			if from > craft.from and not craft.fixed then
+				credit = math.max(0, craft.from + credit - base)
+				local thresholds = ns.Model.Get(craft.recipeID)
+				if thresholds then
+					local left = ns.Model.CoveredCrafts(
+						thresholds,
+						from + credit + modifier,
+						to + modifier,
+						ups,
+						ns.Model.ROUTE_CONFIDENCE
+					)
+					crafts = math.min(crafts, left)
+				end
+			end
+			used[craft.recipeID] = true
+			segments[#segments + 1] = {
+				recipeID = craft.recipeID,
+				fromSkill = from + modifier,
+				toSkill = to + modifier,
+				skillUps = ups,
+				crafts = crafts,
+				subcraftSkill = credit > 0 and credit or nil,
+				fixed = craft.fixed,
+				locked = true,
+			}
+		end
+	end
+	local training, trainingCost = {}, 0
+	for _, step in ipairs(record.training) do
+		if used[step.recipeID] and not ns.IsLearned(step.recipeID) then
+			local offer = ns.TrainingFor(profession, step.recipeID) or VendorTraining(step.recipeID)
+			local fee = offer and offer[1] or QueuedFee(profession, step.recipeID)
+			training[#training + 1] =
+				{ recipeID = step.recipeID, fee = fee, atSkill = math.max(step.usedAt, base) + modifier }
+			trainingCost = trainingCost + fee
+		end
+	end
+	local unpriced = {}
+	for _, recipeID in ipairs(record.unpriced) do
+		local thresholds = ns.Model.Get(recipeID)
+		if thresholds and thresholds[4] > profession.skill then
+			unpriced[#unpriced + 1] = recipeID
+		end
+	end
+	local plan = Finish(profession, record.target, {
+		locked = true,
+		segments = segments,
+		expectedCost = 0,
+		training = training,
+		trainingCost = trainingCost,
+		reachedSkill = record.reached + modifier,
+		completion = record.completion,
+		excluded = { unpriced = #unpriced, recipes = unpriced },
+		stopReason = record.stopReason,
+	})
+	plan.queued = FixedQueue(profession.skillLine, record)
+	plan.finished = #segments == 0 or nil
+	return plan
+end
+
+-- The fixed route a profession follows, nil when it has none yet or the player asked for a new one.
+---@param profession SkillUpProfession
+---@return SkillUpPlan?
+---@return SkillUpFixedRoute?
+local function FixedPlan(profession)
+	if not ns.db.fixedPlan then
+		return nil
+	end
+	local skillLine = profession.skillLine
+	local kept = committed[skillLine]
+	if kept and kept.replace then
+		return nil
+	end
+	local record = kept and kept.record
+	if not kept then
+		local routes = FixedRoutes()
+		record = routes and routes[skillLine]
+		if not Drawable(record) then
+			return nil
+		end
+	end
+	-- A profession dropped and learned again is below where the route began.
+	if not record or profession.base < record.base then
+		return nil
+	end
+	local key = HeldKey(profession)
+	local same = kept and kept.heldKey == key
+	if same and kept.bags == bagEpoch then
+		kept.plan.profession = profession
+		return kept.plan, record
+	end
+	local plan = DrawFixed(profession, record)
+	-- A bag change that moves nothing the route shows keeps the plan the views were drawn from.
+	if same and plan.expanded == kept.plan.expanded then
+		kept.plan.profession, kept.bags = profession, bagEpoch
+		return kept.plan, record
+	end
+	kept = kept or { key = "", intent = "", base = record.base, cap = profession.max, record = record }
+	kept.plan, kept.heldKey = plan, key
+	kept.bags, kept.epoch, kept.recipes = bagEpoch, planEpoch, recipeEpoch
+	committed[skillLine] = kept
+	return plan, record
+end
+
+-- Whether Replan has something to take in: the route is walked, or the player's own choices moved since it.
+---@param profession SkillUpProfession
+---@return boolean
+function ns.PlanOutdated(profession)
+	local plan, record = FixedPlan(profession)
+	if not plan or not record then
+		return false
+	end
+	if plan.finished or record.choices ~= Choices(profession.skillLine) then
+		return true
+	end
+	for _, entry in ipairs(plan.queued or {}) do
+		if entry.waiting then
+			return true
+		end
+	end
+	return false
+end
+
 -- Keeps a profession's route, in place so a cached ask writes no table.
 ---@param skillLine integer
 ---@param key string
@@ -2355,6 +2679,10 @@ local function Commit(skillLine, key, intent, plan)
 			epoch = planEpoch,
 			recipes = recipeEpoch,
 		}
+	end
+	if ns.db.fixedPlan then
+		local kept = committed[skillLine]
+		kept.record, kept.heldKey = Record(skillLine, plan), HeldKey(plan.profession)
 	end
 end
 
@@ -2560,6 +2888,10 @@ function ns.PlanRoute(profession)
 		end
 		ready = true
 	end
+	local fixedPlan = FixedPlan(profession)
+	if fixedPlan then
+		return fixedPlan
+	end
 	local target = QueueTarget(profession, RouteTarget(profession))
 	local intent = Intent(profession)
 	local cache = plans[skillLine]
@@ -2709,6 +3041,10 @@ end
 function ns.TrackedPlan(profession)
 	if not enteredWorld then
 		return ns.PlanRoute(profession), false
+	end
+	local fixedPlan = FixedPlan(profession)
+	if fixedPlan then
+		return fixedPlan, false
 	end
 	local skillLine = profession.skillLine
 	local intent = Intent(profession)

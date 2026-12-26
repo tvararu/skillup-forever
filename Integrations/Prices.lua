@@ -340,6 +340,7 @@ end
 
 ---@param skillLine integer?
 function ns.ReplanSkillLine(skillLine)
+	ns.replanAsked = true
 	if skillLine then
 		routePriceUpdateSkillLine = skillLine
 		ns.Changed("replan", nil, {})
@@ -347,6 +348,7 @@ function ns.ReplanSkillLine(skillLine)
 	else
 		ns.Changed("replan")
 	end
+	ns.replanAsked = false
 end
 
 ---@param items SkillUpShoppingItem[]

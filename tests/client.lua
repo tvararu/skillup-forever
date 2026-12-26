@@ -2195,6 +2195,11 @@ function Client.load(options)
 			return G.tContains(options.past, event) or seen(event)
 		end
 	end
+	-- Specs of the planner's own upkeep run with the route free to move; fixed_plan_spec.lua covers it fixed.
+	options.saved = options.saved or {}
+	if type(options.saved) == "table" and options.saved.fixedPlan == nil then
+		options.saved.fixedPlan = false
+	end
 	G.SkillUpForeverDB = options.saved
 	local data = options.data
 	for line in io.lines(ADDON .. ".toc") do

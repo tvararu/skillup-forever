@@ -11,6 +11,8 @@
 
 -- The client passes this same table to each TOC file; no runtime import is available.
 ---@class SkillUpNamespace
+---@field replanAsked? boolean Set while a Replan the player asked for is announced.
+---@field PlanOutdated fun(profession: SkillUpProfession): boolean
 ---@field Credits ForeverCreditsData the player credits Data/Credits.lua generates for the shared Thanks page
 ---@field Stats SkillUpStats
 ---@field RecipeMaterials fun(recipeID: integer, crafts: number): SkillUpSubCraft[]?, {itemID: integer, count: number}[]?
@@ -342,6 +344,8 @@
 ---@field priceSource 'auctionator'|'tsm'|'ahdb'|'naowh'|'foreverledger'
 ---@field craftValue 'none'|'vendor'|'auction'|'sale'
 ---@field confidentAuction boolean
+---@field fixedPlan boolean
+---@field fixedPlans table<string, table<integer, SkillUpFixedRoute>>
 ---@field valueGathered boolean
 ---@field gatheredValueSeen boolean
 ---@field auctionOnly boolean
@@ -501,6 +505,7 @@ SkillUpForeverDB = nil
 ---@field learnAt? number Base skill it is first learnable at.
 ---@field unpriced? boolean
 ---@field favor? integer Merchant's Favor its pattern costs.
+---@field waiting? boolean Queued since the fixed route was planned, so Replan has yet to place it.
 
 ---@class SkillUpSnapshot
 ---@field queue? SkillUpQueueEntry[] Recipes to craft a set number of times on the way.
@@ -516,6 +521,7 @@ SkillUpForeverDB = nil
 
 ---@class SkillUpSegment
 ---@field fixed? boolean A queued step: crafted exactly `crafts` times, never re-budgeted.
+---@field locked? boolean A step of a fixed route: its crafts and sub-craft credit stay as planned.
 ---@field recipeID integer
 ---@field fromSkill number
 ---@field toSkill number
@@ -631,6 +637,7 @@ SkillUpForeverDB = nil
 ---@class SkillUpTrainedRoute : SkillUpRoute
 ---@field training SkillUpTraining[]
 ---@field trainingCost number
+---@field locked? boolean A fixed route drawn again: its crafts are not budgeted.
 
 -- What a planner works out from a recipe alone, shared by the planners of one training search.
 ---@class SkillUpPlannerRanks
@@ -664,6 +671,7 @@ SkillUpForeverDB = nil
 ---@field unpricedRecipes integer[]
 ---@field stopReason? 'no_recipe'
 ---@field revision? integer Bumped when a kept route's expansion changes in place, for caches keyed on the plan.
+---@field finished? boolean A fixed route with every step walked.
 ---@field expanded? string The kept route's sub-crafts, raw and held totals at its last refresh.
 
 ---@class SkillUpShoppingItem

@@ -74,6 +74,8 @@ local DEFAULTS = {
 	showAllGear = {}, -- ["Name-Realm"] = true: the crafted gear view shows gear this character cannot make yet
 	pinnedRecipes = {}, -- ["Name-Realm"] = { [recipeID] = priority }: most recently pinned wins
 	skippedRecipes = {}, -- ["Name-Realm"] = { [recipeID] = true }: "Not this recipe", left out of every route
+	fixedPlan = true, -- a route keeps its steps until the player presses Replan
+	fixedPlans = {}, -- ["Name-Realm"] = { [skill line] = the route's steps as planned }, so a /reload keeps them
 	craftQueue = {}, -- ["Name-Realm"] = { {recipeID, count} }: crafts the route must make, in the order queued
 	whatsNew = false,
 	lastVersion = "", -- the version that last ran; "" before the first

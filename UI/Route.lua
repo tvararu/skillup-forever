@@ -458,7 +458,9 @@ end
 ---@return string
 local function QueuedStatus(queued)
 	local status
-	if queued.placed then
+	if queued.waiting then
+		status = L["Press Replan to add it to the route"]
+	elseif queued.placed then
 		status = string.format(L["Made at %d, +%d skill"], queued.at, queued.points or 0)
 	elseif queued.learnAt and queued.learnAt > 0 then
 		status = string.format(L["Learnable at %d, past where the route ends"], queued.learnAt)
@@ -616,6 +618,13 @@ local function RenderRoute(list, plan)
 		list:Message(blocked)
 		RenderPinned(list, plan)
 		RenderQueued(list, plan)
+		return
+	end
+	if plan.finished then
+		list:Message(L["This route is finished. Press Replan for the next one."])
+		RenderPinned(list, plan)
+		RenderQueued(list, plan)
+		RenderSkipped(list, profession)
 		return
 	end
 	local currentCraft = plan.crafts[1]
@@ -1256,6 +1265,8 @@ local function Render()
 	SetProtected("trackChecked", ns.IsTracked(selected))
 	local plan, planning = ns.TrackedPlan(profession)
 	page.RouteTitle:SetText(planning and L["Recalculating the route."] or L["Route"])
+	page.outdated = not planning and ns.PlanOutdated(profession)
+	page.Replan:SetText(page.outdated and GREEN_FONT_COLOR:WrapTextInColorCode(L["Replan"]) or L["Replan"])
 	if not plan then
 		currentCraft = nil
 		ShowCraft(false)
@@ -1274,7 +1285,8 @@ local function Render()
 	ShowCraft(not planning)
 	RenderMoney(plan)
 	if not page.Target:HasFocus() then
-		page.Target:SetText(tostring(plan.target))
+		local asked = ns.db.fixedPlan and ns.db.routeTargets[selected] or 0
+		page.Target:SetText(tostring(asked > profession.base and asked or plan.target))
 	end
 	local reagents = ns.RouteReagents(plan)
 	SetCollectEnabled(CollectChanges(reagents))
@@ -1627,12 +1639,23 @@ local function CreateButtons()
 	replan:SetSize(80, 22)
 	replan:SetText(L["Replan"])
 	replan:SetScript("OnClick", function()
-		ns.Changed("replan")
+		if ns.db.fixedPlan and selected then
+			ns.ReplanSkillLine(selected)
+			Render()
+		else
+			ns.Changed("replan")
+		end
 	end)
 	replan:SetScript("OnEnter", function(self)
 		local tooltip = ns.OwnTooltip(self, "ANCHOR_TOP")
 		GameTooltip_SetTitle(tooltip, L["Replan"])
 		GameTooltip_AddNormalLine(tooltip, L["Plan this route again from today's prices and recipes."])
+		if ns.db.fixedPlan then
+			GameTooltip_AddNormalLine(tooltip, L["Until you press this, the route stays as it is."])
+		end
+		if page.outdated then
+			GameTooltip_AddHighlightLine(tooltip, L["What you asked for has changed since this route was planned."])
+		end
 		tooltip:Show()
 	end)
 	replan:SetScript("OnLeave", ns.HideOwnedTooltip)
