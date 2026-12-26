@@ -1598,6 +1598,24 @@ function Client.load(options)
 					return c.auctionHistory[tonumber(dbKey)] or {}
 				end,
 			},
+			FullScan = {
+				Events = { ScanStart = "full start", ScanComplete = "full complete", ScanFailed = "full failed" },
+			},
+			IncrementalScan = {
+				Events = {
+					ScanStart = "incremental start",
+					ScanComplete = "incremental complete",
+					ScanFailed = "incremental failed",
+				},
+			},
+			EventBus = {
+				Register = function(_, listener, events)
+					for _, event in ipairs(events) do
+						listeners[event] = listeners[event] or {}
+						table.insert(listeners[event], listener)
+					end
+				end,
+			},
 			API = {
 				v1 = {
 					GetAuctionPriceByItemID = function(_, itemID)

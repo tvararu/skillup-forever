@@ -1138,7 +1138,16 @@ local function Planner(snapshot, ranks)
 		if extra and extra.netCost == nil and not extra.gatherableUnknown then
 			extra = nil
 		end
-		local route = { segments = {}, expectedCost = 0, reachedSkill = from, excluded = excluded }
+		local route = {
+			segments = {},
+			expectedCost = 0,
+			money = 0,
+			unknownCrafts = 0,
+			unknownPoints = 0,
+			cooldownCrafts = 0,
+			reachedSkill = from,
+			excluded = excluded,
+		}
 		if #queue > 0 then
 			route.queued = {}
 		end
@@ -1189,6 +1198,7 @@ local function Planner(snapshot, ranks)
 			return placedAny
 		end
 		while route.reachedSkill < target do
+			ns.PlanCheckpoint()
 			if PlaceQueued() then
 				-- The walk carries on from where the queued crafts left it.
 				if route.reachedSkill >= target then
@@ -1439,23 +1449,34 @@ local function Fees(route, chosen, dropped)
 	return fees
 end
 
+---@param snapshot SkillUpSnapshot
+---@return table<integer, boolean>
+local function QueuedRecipes(snapshot)
+	local queued = {}
+	for _, entry in ipairs(snapshot.queue or {}) do
+		queued[entry.recipeID] = true
+	end
+	return queued
+end
+
 -- Takes out of `chosen` the services whose fee the finished route no longer repays: a later pick can leave an
 -- earlier one a craft or two (#1313). One goes at a time, the biggest saving first at the final craft counts. A drop is
 -- refused when the saving hides a worse route: one that stops sooner, leaves the player less money because a recipe
 -- that sells at a profit went, or makes more crafts on a cooldown or of unknown cost, which add nothing to a total.
 -- Those crafts are counted before budgeting, which moves them by one or two. Budgeting can also run a vendor out of
 -- stock and leave a step without a price, so the skill points of unknown cost are compared after it. A pinned recipe
--- the route uses stays.
+-- the route uses stays, and so does a queued one: the player asked to make it.
 ---@param snapshot SkillUpSnapshot
 ---@param chosen SkillUpService[] in the order they were added
 ---@param planner SkillUpPlanner the planner holding all of them
 ---@return SkillUpPlannedRoute route the budgeted route with what is left
 local function DropUnpaid(snapshot, chosen, planner)
 	local route, budgeted = planner.Route(), planner.Budget()
+	local queued = QueuedRecipes(snapshot)
 	while true do
 		local dropped, bestSavings, bestRoute, bestBudget
 		for index, service in ipairs(chosen) do
-			if (service.preference or 0) <= 0 then
+			if (service.preference or 0) <= 0 and not queued[service.recipeID] then
 				ns.PlanCheckpoint()
 				local trial = Planner(snapshot, planner.ranks)
 				for other, kept in ipairs(chosen) do
@@ -1508,17 +1529,14 @@ local function Train(snapshot, services)
 		remaining[index] = service
 	end
 	local planner = Planner(snapshot)
-	local chosen = {}
+	local chosen, advice = {}, {}
 	-- A queued recipe the player hasn't learned is trained whatever it saves: the player asked to make it.
-	local queued = {}
-	for _, entry in ipairs(snapshot.queue or {}) do
-		queued[entry.recipeID] = true
-	end
+	local queued = QueuedRecipes(snapshot)
 	for index = #remaining, 1, -1 do
 		local service = remaining[index]
 		if queued[service.recipeID] then
 			planner.Add(service)
-			chosen[service.recipeID] = service
+			chosen[#chosen + 1] = service
 			table.remove(remaining, index)
 		end
 	end
@@ -1549,7 +1567,7 @@ function Model.RecommendTraining(snapshot, services)
 	local route, chosen, advice = Train(snapshot, services)
 	local used = Used(route)
 	for _, service in ipairs(chosen) do
-		if used[service.recipeID] then
+		if used[service.recipeID] and advice[service.recipeID] then
 			return advice[service.recipeID]
 		end
 	end

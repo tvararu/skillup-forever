@@ -102,12 +102,12 @@ local function ReagentRow(card, index)
 	row.Name:SetWordWrap(false)
 	row:SetScript("OnEnter", function(self)
 		if self.itemID then
-			GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-			GameTooltip:SetItemByID(self.itemID)
-			GameTooltip:Show()
+			local tooltip = ns.OwnTooltip(self, "ANCHOR_RIGHT")
+			tooltip:SetItemByID(self.itemID)
+			tooltip:Show()
 		end
 	end)
-	row:SetScript("OnLeave", GameTooltip_Hide)
+	row:SetScript("OnLeave", ns.HideOwnedTooltip)
 	card.Reagents[index] = row
 	return row
 end
@@ -264,12 +264,12 @@ function ns.CreatePatternCard(parent)
 	header:SetScript("OnEnter", function(self)
 		local itemID = card.entry and card.entry.itemID
 		if itemID then
-			GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-			GameTooltip:SetItemByID(itemID)
-			GameTooltip:Show()
+			local tooltip = ns.OwnTooltip(self, "ANCHOR_RIGHT")
+			tooltip:SetItemByID(itemID)
+			tooltip:Show()
 		end
 	end)
-	header:SetScript("OnLeave", GameTooltip_Hide)
+	header:SetScript("OnLeave", ns.HideOwnedTooltip)
 	card.Source = Label(body, "GameFontHighlightSmall")
 	card.Source:SetPoint("TOPLEFT", card.Name, "BOTTOMLEFT", 0, -4)
 

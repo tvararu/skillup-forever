@@ -633,7 +633,7 @@ malformed.Advance(0)
 equal(malformed.shoppingLists[malformedKey], malformedList, "a malformed legacy record does not claim the list")
 equal(malformed.ns.KeptAuctionList(FIRST_AID, "First Aid"), malformedName, "and writes a separate new list")
 
--- #714: a legacy list the player deleted stays deleted while the route's need matches the old record.
+-- A legacy list the player deleted is written again while the setting is on, even with the route's need unchanged.
 local deletedLegacy = AuctionClient()
 local deletedLegacyKey = FIRST_AID_KEY
 local deletedLegacyName = deletedLegacy.ns.AuctionListName("First Aid")
@@ -641,13 +641,12 @@ local legacyNeed = deletedLegacy.ns.TrackedNeeds()[1].items[1].need
 deletedLegacy.ns.db.auctionListSignatures = { [deletedLegacyKey] = SILK .. "x" .. legacyNeed }
 deletedLegacy.EnterWorld()
 deletedLegacy.Advance(0)
-equal(deletedLegacy.listWrites, 0, "a deleted legacy list is not recreated while the need is unchanged")
-equal(deletedLegacy.shoppingLists[deletedLegacyKey], nil, "so it stays deleted")
-equal(deletedLegacy.ns.db.auctionListSignatures[deletedLegacyKey], SILK .. "x" .. legacyNeed, "keeping the old record")
+equal(deletedLegacy.listWrites, 1, "a deleted legacy list is written again at login")
+equal(deletedLegacy.shoppingLists[deletedLegacyName][1], "Linen Clothx" .. legacyNeed, "with the route's need")
 deletedLegacy.bags[SILK] = 1
 deletedLegacy.Fire("BAG_UPDATE_DELAYED")
 deletedLegacy.Advance(0)
-equal(deletedLegacy.listWrites, 1, "and is created once the route's need changes")
+equal(deletedLegacy.listWrites, 2, "and follows the route when its need changes")
 equal(deletedLegacy.shoppingLists[deletedLegacyName][1], "Linen Clothx" .. (legacyNeed - 1), "with the updated need")
 
 -- A legacy demand naming an item that no longer exists raises no error and leaves the list at that name alone.
@@ -759,26 +758,16 @@ late.Advance(0)
 equal(late.listWrites, 1, "files run after the loading events still write the route's list")
 equal(#late.shoppingLists[late.ns.AuctionListName("First Aid")], 1, "holding the route's one reagent")
 
--- A list the player deleted is written again while the setting is on: at the next login, and within a session when
--- the auction house opens or the route syncs, even when the route's need has not moved.
-local firstRun = AuctionClient()
-local deletedName = firstRun.ns.AuctionListName("First Aid")
-firstRun.EnterWorld()
-firstRun.Advance(0)
-equal(firstRun.listWrites, 1, "the first visit writes the list the route needs")
-local written = (firstRun.ns.db.auctionListSignatures or {})[deletedName]
-equal(type(written), "string", "and saves what the route needed when it wrote it")
-firstRun.shoppingLists[deletedName] = nil
+-- A list the player deleted is written again while the setting is on: within a session when the auction house
+-- opens, and at the next login, even when the route's need has not moved.
+firstRun.shoppingLists[firstName] = nil
 firstRun.Fire("AUCTION_HOUSE_SHOW")
 firstRun.Advance(0)
 equal(firstRun.listWrites, 2, "a list deleted mid-session is written again when the auction house opens")
-equal(#firstRun.shoppingLists[deletedName], 1, "with the route's need")
+equal(#firstRun.shoppingLists[firstName], 1, "with the route's need")
 
-local reloaded = AuctionClient({
-	routeTargets = { [FIRST_AID] = 80 },
-	trackedProfessions = { [FIRST_AID] = true },
-	auctionListSignatures = { [deletedName] = written },
-})
+local deletedName = firstName
+local reloaded = ReloadOwnedList(nil)
 reloaded.EnterWorld()
 reloaded.Advance(0)
 equal(reloaded.listWrites, 1, "a deleted list is written again at login though the need is unchanged")

@@ -474,25 +474,31 @@ local NewStockReagentCost
 ---@param recipeID integer
 ---@param thresholds number[]
 ---@param snapshot SkillUpSnapshot
+---@param subcraftCache? table
 ---@return SkillUpCandidate
-local function Candidate(recipeID, thresholds, snapshot)
+local function Candidate(recipeID, thresholds, snapshot, subcraftCache)
 	local reagents = ns.Reagents and ns.Reagents(recipeID)
-	local held = CountHeld(snapshot, reagents)
+	CountHeld(snapshot, reagents)
 	local reagentCost, value, netCost = RecipeCosts(recipeID)
 	local unknown = netCost == nil and GatherableUnknown(reagents)
-	return {
+	local recipe = {
 		recipeID = recipeID,
 		thresholds = thresholds,
 		netCost = netCost,
 		gatherableUnknown = unknown,
 		reagentCost = reagentCost,
 		stockSensitive = (netCost ~= nil or unknown) and ns.RecipeUsesStock and ns.RecipeUsesStock(recipeID),
-		reagents = PricedReagents(recipeID, reagents, held),
+		reagents = PricedReagents(recipeID, reagents, snapshot),
 		value = value and value.copper or nil,
 		confidentSale = value ~= nil and value.source == "auctionConfident",
 		preference = ns.PinPreference(recipeID),
 		skillUps = ns.RecipeSkillUps and ns.RecipeSkillUps(recipeID) or 1,
+		cooldown = ns.RecipeCooldown and ns.RecipeCooldown(recipeID),
 	}
+	if UsesHeldSubcraft(snapshot, reagents, netCost, subcraftCache or {}) then
+		ns.Model.MarkSubcraftHeld(recipe)
+	end
+	return recipe
 end
 
 -- A route only crafts at skills from its start up to, but excluding, its target. Resolve this from the
@@ -536,7 +542,7 @@ local function Snapshot(profession, target, known)
 		ns.PlanCheckpoint()
 		local thresholds = RouteThresholds(recipeID, snapshot)
 		if thresholds and not Skipped(recipeID) and (known and known[recipeID] or ns.IsLearned(recipeID)) then
-			recipes[#recipes + 1] = Candidate(recipeID, thresholds, snapshot)
+			recipes[#recipes + 1] = Candidate(recipeID, thresholds, snapshot, subcraftCache)
 		end
 	end
 	snapshot.restockCost = ns.db and ns.db.restockCost or 0
@@ -1279,7 +1285,8 @@ local expansionTakes = setmetatable({}, { __mode = "k" })
 
 -- Expands each of a route's crafts against one shared view of the bags. Every craft's own reagents are reserved
 -- before any craft expands, so a held sub-craft of an earlier craft cannot spend what a later one uses directly.
----@param crafts {recipeID: integer, crafts: number}[]
+-- A queued craft's output is kept: the player asked for it, so no later step draws on it.
+---@param crafts {recipeID: integer, crafts: number, fixed?: boolean}[]
 ---@return SkillUpExpanded[]
 local function ExpandRoute(crafts)
 	local bags, reserved, expanded, ledger = {}, {}, {}, {}
@@ -1302,7 +1309,7 @@ local function ExpandRoute(crafts)
 			reuse
 		)
 		local output = ns.RecipeOutput(craft.recipeID)
-		if output and output.itemID then
+		if output and output.itemID and not craft.fixed then
 			local units = craft.crafts * output.quantity
 			if units > 0 then
 				local list = reuse.outputs[output.itemID]
@@ -1583,11 +1590,10 @@ function ns.PlanMoney(plan)
 	local sells, auctionSells = 0, 0
 	for _, craft in ipairs(plan.crafts or {}) do
 		local _, value = RecipeCosts(craft.recipeID)
-		if value then
-			sells = sells + value.copper * craft.crafts
-			if value.source == "auctionConfident" then
-				auctionSells = auctionSells + value.copper * craft.crafts
-			end
+		local sold = StepSales(craft.recipeID, craft.crafts, value, craft.reused)
+		sells = sells + sold
+		if value and value.source == "auctionConfident" then
+			auctionSells = auctionSells + sold
 		end
 	end
 	return { buy = buy, fees = fees, sells = sells, auctionSells = auctionSells, unknown = unknown }
@@ -1712,9 +1718,11 @@ end
 ---@field thresholds? number[]
 ---@field skillUps? integer
 ---@field crafts number
+---@field fixed? boolean
 
 -- Exact route completion from each step's real start, credit, end, thresholds, skill ups and crafts, with its
 -- expansion: credited steps use their own sub-crafts then their parent crafts, other steps their parent crafts.
+-- A queued step is made for itself, so its odds are left out, as they are of the budget.
 -- Also returns the credited step with the lowest exact chance, for SettleCredit.
 ---@param skillLine integer
 ---@param steps SkillUpCompletionStep[]
@@ -1727,7 +1735,9 @@ local function RouteCompletion(skillLine, steps, expanded)
 	for index, step in ipairs(steps) do
 		local credit = step.subcraftSkill or 0
 		local chance
-		if credit > 0 then
+		if step.fixed then
+			chance = 1
+		elseif credit > 0 then
 			local makes = OwnMakes(skillLine, expanded[index])
 			makes[#makes + 1] = {
 				thresholds = step.thresholds,
@@ -1752,13 +1762,19 @@ local function RouteCompletion(skillLine, steps, expanded)
 	return completion, lowestIndex
 end
 
--- Budget the segments' parent legs jointly and write their crafts.
+-- Budget the segments' parent legs jointly and write their crafts. A queued step keeps its queued crafts.
 ---@param segments SkillUpSegment[]
 ---@param restockCost number
 ---@return number completion
 local function BudgetAll(segments, restockCost)
-	local budgets, completion = ns.Model.BudgetSegments(segments, ns.Model.ROUTE_CONFIDENCE, restockCost)
-	for index, segment in ipairs(segments) do
+	local budgeted = {}
+	for _, segment in ipairs(segments) do
+		if not segment.fixed then
+			budgeted[#budgeted + 1] = segment
+		end
+	end
+	local budgets, completion = ns.Model.BudgetSegments(budgeted, ns.Model.ROUTE_CONFIDENCE, restockCost)
+	for index, segment in ipairs(budgeted) do
 		segment.crafts = budgets[index]
 	end
 	return completion
@@ -1777,7 +1793,7 @@ local function SettleCredit(skillLine, segments, expanded)
 	local candidates = {}
 	for index, segment in ipairs(segments) do
 		local span = segment.toSkill - segment.fromSkill
-		if span > 1 and #OwnMakes(skillLine, expanded[index]) > 0 then
+		if not segment.fixed and span > 1 and #OwnMakes(skillLine, expanded[index]) > 0 then
 			candidates[#candidates + 1] = { index = index, lo = 0, hi = span - 1 }
 		end
 	end
@@ -1884,21 +1900,16 @@ local function Finish(profession, target, route, queue)
 	-- prior completion result, so it also budgets the current segments here.
 	local completion = route.completion
 	if completion == nil or #route.segments ~= segmentCount then
-		-- A queued step keeps its queued crafts; the rest are budgeted together.
-		local budgeted = {}
 		for _, segment in ipairs(route.segments) do
 			segment.thresholds = ns.Model.Get(segment.recipeID)
 			segment.reagentCost = RecipeCosts(segment.recipeID)
-			if not segment.fixed then
-				budgeted[#budgeted + 1] = segment
-			end
 		end
-		local budgets
-		budgets, completion =
-			ns.Model.BudgetSegments(budgeted, ns.Model.ROUTE_CONFIDENCE, ns.db and ns.db.restockCost or 0)
-		for index, segment in ipairs(budgeted) do
-			segment.crafts = budgets[index]
-		end
+		completion = BudgetAll(route.segments, restockCost)
+	end
+	local expanded = ExpandRoute(route.segments)
+	local settled, settledCompletion = SettleCredit(profession.skillLine, route.segments, expanded)
+	if settled then
+		expanded, completion = settled, settledCompletion
 	end
 	local crafts = {}
 	for index, segment in ipairs(route.segments) do
@@ -2226,6 +2237,7 @@ local function RefreshSubcrafts(plan, expanded)
 				thresholds = ns.Model.Get(craft.recipeID),
 				skillUps = craft.skillUps,
 				crafts = craft.crafts,
+				fixed = craft.fixed,
 			}
 		end
 		local completion = RouteCompletion(plan.profession.skillLine, steps, expanded)
@@ -2373,8 +2385,7 @@ local function Rebuild(profession, target, plan, fresh)
 			fromSkill = StepStart(craft) + modifier,
 			toSkill = craft.to + modifier,
 			skillUps = ups,
-			crafts = craft.fixed and craft.crafts
-				or ns.Model.CoveredCrafts(thresholds, craft.from + modifier, craft.to + modifier, ups, ns.Model.ROUTE_CONFIDENCE),
+			crafts = craft.fixed and craft.crafts or 0,
 			fixed = craft.fixed,
 		}
 	end
@@ -2513,12 +2524,17 @@ end
 ---@return string
 local function Intent(profession)
 	-- The collect mode prices gathered reagents differently (#190), and player level changes usable buffs (#357).
-	return table.concat({
+	local intent = table.concat({
 		profession.modifier,
 		ns.db.routeTargets[profession.skillLine] or "",
 		ns.CollectMode(),
 		UnitLevel("player") or 0,
 	}, ":")
+	local queueKey = QueueKey(profession.skillLine)
+	if queueKey ~= "" then
+		intent = intent .. ":" .. queueKey
+	end
+	return intent
 end
 
 -- The cheapest way to the target from the recipes this character knows, with whatever training
@@ -2526,22 +2542,17 @@ end
 ---@param profession SkillUpProfession
 ---@return SkillUpPlan
 function ns.PlanRoute(profession)
-	local target = QueueTarget(profession, RouteTarget(profession))
-	-- The collect mode is part of the key: a switch that is on prices the reagents this character could gather,
-	-- so a plan made under the other mode is a different route (#190). The level is too: a plan made at another
-	-- level may prefer a buff that level could not use (#357).
-	local level = UnitLevel("player") or 0
-	local intent = table.concat({
-		profession.modifier,
-		ns.db.routeTargets[profession.skillLine] or "",
-		ns.CollectMode(),
-		level,
-	}, ":")
-	local queueKey = QueueKey(profession.skillLine)
-	if queueKey ~= "" then
-		intent = intent .. ":" .. queueKey
+	local skillLine = profession.skillLine
+	if queued[skillLine] and (not planningThread or coroutine.running() ~= planningThread) then
+		queued[skillLine] = nil
+		if activeSkillLine == skillLine then
+			RestartPlan()
+		end
+		ready = true
 	end
-	local cache = plans[profession.skillLine]
+	local target = QueueTarget(profession, RouteTarget(profession))
+	local intent = Intent(profession)
+	local cache = plans[skillLine]
 	if not cache then
 		cache = { plans = {}, order = {}, bags = {} }
 		plans[profession.skillLine] = cache
@@ -2611,6 +2622,7 @@ function ns.PlanRoute(profession)
 		elseif ns.RouteFollowable(kept.plan) then
 			-- A credit no longer holds: rebuild the kept route in its own frame before the normal flow decides.
 			local rebuilt = Rebuild(kept.plan.profession, kept.plan.target, kept.plan, kept.plan)
+			rebuilt.queued = kept.plan.queued
 			kept.plan = rebuilt
 			if cache.plans[kept.key] ~= nil then
 				cache.plans[kept.key] = rebuilt
@@ -2894,6 +2906,9 @@ function ns.RouteReagents(plan, reagentsOnly)
 		end
 		return (a.allocatedPrice and a.allocatedPrice.copper or 0) < (b.allocatedPrice and b.allocatedPrice.copper or 0)
 	end)
+	if reagentsOnly then
+		return items
+	end
 	-- A queued recipe's pattern that no trainer or vendor offers is bought where it can be found, the auction house
 	-- first: one copy, unless the bags or bank hold it.
 	for _, step in ipairs(plan.training or {}) do

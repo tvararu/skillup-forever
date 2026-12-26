@@ -242,8 +242,11 @@ local function CraftTooltip(tooltip, profession, craft)
 			)
 		)
 	end
-	if ns.IsLearned(recipeID) and profession.skillLine == ns.OpenSkillLine() then
-		GameTooltip_AddInstructionLine(tooltip, L["Click to open the recipe."])
+	if profession.skillLine == ns.OpenSkillLine() then
+		local info = C_TradeSkillUI.GetRecipeInfo(recipeID)
+		if (info and info.learned) or not ns.GamepadUI() then
+			GameTooltip_AddInstructionLine(tooltip, L["Click to open the recipe."])
+		end
 	end
 	AddSkipHint(tooltip)
 end
@@ -1399,11 +1402,11 @@ local function CreateHeader()
 			AddLine(tooltip, L["Reagents"], Money(self.money.buy))
 			AddLine(tooltip, L["Fees"], Money(self.money.fees))
 			if self.money.sells > 0 then
-				AddLine(GameTooltip, L["Sales"], Money(self.money.sells))
+				AddLine(tooltip, L["Sales"], Money(self.money.sells))
 				local auction = self.money.auctionSells or 0
 				if auction > 0 then
-					AddLine(GameTooltip, L["  on the auction house"], Money(auction))
-					AddLine(GameTooltip, L["  to vendors"], Money(self.money.sells - auction))
+					AddLine(tooltip, L["  on the auction house"], Money(auction))
+					AddLine(tooltip, L["  to vendors"], Money(self.money.sells - auction))
 				end
 			end
 			if self.money.unknown > 0 then
@@ -1571,17 +1574,17 @@ local function CreateButtons()
 		Render()
 	end)
 	resale:SetScript("OnEnter", function(self)
-		GameTooltip:SetOwner(self, "ANCHOR_TOP")
-		GameTooltip_SetTitle(GameTooltip, L["Sell crafts on the auction house"])
+		local tooltip = ns.OwnTooltip(self, "ANCHOR_TOP")
+		GameTooltip_SetTitle(tooltip, L["Sell crafts on the auction house"])
 		-- luacheck: push no max line length
 		GameTooltip_AddNormalLine(
-			GameTooltip,
+			tooltip,
 			L["On, a craft counts at its auction price where the lowest prices of the last 14 days beat the vendor by 25% after the cut and deposit, and the route picks recipes by that value. Elsewhere it counts at the vendor price."]
 		)
 		-- luacheck: pop
-		GameTooltip:Show()
+		tooltip:Show()
 	end)
-	resale:SetScript("OnLeave", GameTooltip_Hide)
+	resale:SetScript("OnLeave", ns.HideOwnedTooltip)
 	local resaleLabel = resale:CreateFontString(nil, "OVERLAY", "GameFontNormal")
 	resaleLabel:SetPoint("LEFT", resale, "RIGHT", 4, 0)
 	resaleLabel:SetText(L["AH resale"])

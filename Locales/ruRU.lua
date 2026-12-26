@@ -74,8 +74,6 @@ L["Buy and read %s at %d"] = "Купить и прочитать %s на %d"
 L["Buy and read %s at %d (level %d)"] = "Купить и прочитать %s на %d (уровень %d)"
 L["Buy reagents"] = "Купить реагенты"
 L["Buy reagents at the auction house"] = "Купить реагенты на аукционе"
-L["Buy these items on the Merchant tab."] =
-	"Купите эти предметы на вкладке «Торговец»." -- mt
 L["Can learn it"] = "Можно изучить"
 L["Cheapest skill-up"] = "Самый дешевый рост навыка"
 L["Chest"] = "Грудь"

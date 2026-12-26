@@ -239,6 +239,142 @@ local function ReadAuctionPrice(itemID)
 	return nil
 end
 
+-- Keep the last observation even when vendor or inventory inputs drop the derived costs. Providers
+-- report that their database was updated without naming the items, including previously unpriced items.
+---@type table<"preferred"|"auctionator", table<integer, SkillUpPrice|false>>
+local auctionQuotes = { preferred = {}, auctionator = {} }
+
+---@param itemID integer
+---@param auctionatorOnly? boolean
+---@return SkillUpPrice?
+local function AuctionPrice(itemID, auctionatorOnly)
+	local quotes = auctionatorOnly and auctionQuotes.auctionator or auctionQuotes.preferred
+	local quote = quotes[itemID]
+	if quote == nil then
+		local read = auctionatorOnly and AuctionatorPrice or ReadAuctionPrice
+		quote = read(itemID) or false
+		quotes[itemID] = quote
+	end
+	return quote or nil
+end
+
+local function CompareAuctionPrices()
+	local changed, refresh = {}, false
+	for source, quotes in pairs(auctionQuotes) do
+		local read = source == "auctionator" and AuctionatorPrice or ReadAuctionPrice
+		for itemID, before in pairs(quotes) do
+			local now = read(itemID) or false
+			if before ~= now then
+				if not before or not now or before.copper ~= now.copper or before.source ~= now.source then
+					changed[itemID] = true
+					refresh = true
+				elseif before.days ~= now.days or before.ageUnavailable ~= now.ageUnavailable then
+					refresh = true
+				end
+			end
+			quotes[itemID] = now
+		end
+	end
+	return changed, refresh
+end
+
+-- An explicit route search may change a followed route once a requested observation arrives.
+---@type table<integer, SkillUpPrice|false>
+local routeQuotes = {}
+---@type integer?
+local routeQuoteSkillLine
+---@type integer?
+local routePriceUpdateSkillLine
+local deferKeptAuctionLists = false
+
+---@return integer?
+function ns.RoutePriceUpdateSkillLine()
+	return routePriceUpdateSkillLine
+end
+
+---@return boolean
+function ns.DeferKeptAuctionLists()
+	return deferKeptAuctionLists
+end
+
+---@param callerID string
+---@param prices table<integer, number>
+---@return boolean changed
+function ns.ObservePrices(callerID, prices)
+	local now = GetServerTime()
+	---@type table<integer, true>
+	local changed = {}
+	for itemID, copper in pairs(prices) do
+		local previous = observedPrices[itemID]
+		local cached = auctionQuotes.preferred[itemID]
+		local before = previous and previous.price or (cached or nil)
+		local entry = previous
+		if not entry or entry.price.copper ~= copper then
+			entry = {
+				price = { copper = copper, source = "auction", days = 0 },
+				caller = callerID,
+				at = now,
+			}
+			observedPrices[itemID] = entry
+		else
+			entry.caller = callerID
+			entry.at = now
+		end
+		if
+			not before
+			or before.copper ~= copper
+			or before.source ~= "auction"
+			or before.days ~= 0
+			or before.ageUnavailable
+		then
+			auctionQuotes.preferred[itemID] = entry.price
+			changed[itemID] = true
+		end
+	end
+	if next(changed) then
+		ns.Changed("prices", nil, changed)
+		return true
+	end
+	return false
+end
+
+---@param skillLine integer?
+function ns.ReplanSkillLine(skillLine)
+	if skillLine then
+		routePriceUpdateSkillLine = skillLine
+		ns.Changed("replan", nil, {})
+		routePriceUpdateSkillLine = nil
+	else
+		ns.Changed("replan")
+	end
+end
+
+---@param items SkillUpShoppingItem[]
+---@param skillLine integer?
+function ns.ExpectRoutePrices(items, skillLine)
+	routeQuoteSkillLine = skillLine
+	routeQuotes = {}
+	for _, item in ipairs(items) do
+		routeQuotes[item.itemID] = AuctionPrice(item.itemID, true) or false
+	end
+end
+
+local function ConsumeRouteQuotes()
+	local skillLine = routeQuoteSkillLine
+	local replan = false
+	for itemID, before in pairs(routeQuotes) do
+		local now = AuctionPrice(itemID, true)
+		if now and (not before or now.copper ~= before.copper or now.days ~= before.days) then
+			routeQuotes[itemID] = nil
+			replan = true
+		end
+	end
+	if not next(routeQuotes) then
+		routeQuoteSkillLine = nil
+	end
+	return skillLine, replan
+end
+
 ns.AuctionPrice = AuctionPrice
 
 -- TradeSkillMaster's regional sale average, from the sale and purchase accounting its desktop app collects in the
@@ -1741,7 +1877,7 @@ local function CraftValue(recipeID)
 	if mode == "none" then
 		return nil
 	end
-	local sell = SellPrice(output.itemID)
+	local sell = ObservedSellPrice(output.itemID)
 	if ns.db.confidentAuction then
 		local confident = ConfidentAuctionValue(output.itemID)
 		if confident then
@@ -2033,8 +2169,11 @@ function ns.InitPrices()
 		stockVendors, limitedQuotes = {}, {}
 		ResetCraftCosts()
 	end)
-	ns.WhenStale("prices", function()
-		priceCache, linearCosts, stockVendors, limitedQuotes = {}, {}, {}, {}
+	ns.WhenStale("prices", function(priceItems)
+		if not priceItems then
+			auctionQuotes = { preferred = {}, auctionator = {} }
+		end
+		priceCache, linearCosts, stockVendors, limitedQuotes, sellQuotes = {}, {}, {}, {}, {}
 		confidentCache = {}
 		professions = nil
 		ResetCraftCosts()
