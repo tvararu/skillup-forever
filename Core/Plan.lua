@@ -2436,7 +2436,12 @@ local function Advance(profession, plan, excluded)
 	local trainingCost = 0
 	local at = base
 	for _, craft in ipairs(plan.crafts) do
-		if craft.to > base then
+		-- Every queued craft is still to be made: the queue is part of the route's intent. Skill gained past where one
+		-- starts moves it, which only a fresh plan can place.
+		if craft.fixed and StepStart(craft) < base then
+			return nil
+		end
+		if craft.to > base or craft.fixed then
 			local from = math.max(base, StepStart(craft))
 			local recipeID = craft.recipeID
 			local thresholds = ns.Model.Get(recipeID)
@@ -2445,8 +2450,11 @@ local function Advance(profession, plan, excluded)
 				from ~= at
 				or Skipped(recipeID)
 				or not thresholds
-				or craft.to + modifier > thresholds[4]
-				or ns.Model.Gain(thresholds, from + modifier, ups, craft.to - from) <= 0
+				or not craft.fixed
+					and (
+						craft.to + modifier > thresholds[4]
+						or ns.Model.Gain(thresholds, from + modifier, ups, craft.to - from) <= 0
+					)
 			then
 				return nil
 			end
@@ -2454,22 +2462,23 @@ local function Advance(profession, plan, excluded)
 				local offer = ns.TrainingFor(profession, recipeID) or VendorTraining(recipeID)
 				if
 					not trainable[recipeID]
-					or not offer
-					or (offer[4] and offer[4] > level)
+					or not craft.fixed and (not offer or (offer[4] and offer[4] > level))
 					or ns.LearnSkill(profession, recipeID) > from + modifier
 				then
 					return nil
 				end
 				trained[recipeID] = true
-				training[#training + 1] = { recipeID = recipeID, fee = offer[1], atSkill = from + modifier }
-				trainingCost = trainingCost + offer[1]
+				local fee = offer and offer[1] or QueuedFee(profession, recipeID)
+				training[#training + 1] = { recipeID = recipeID, fee = fee, atSkill = from + modifier }
+				trainingCost = trainingCost + fee
 			end
 			segments[#segments + 1] = {
 				recipeID = recipeID,
 				fromSkill = from + modifier,
 				toSkill = craft.to + modifier,
 				skillUps = ups,
-				crafts = 0,
+				crafts = craft.fixed and craft.crafts or 0,
+				fixed = craft.fixed,
 			}
 			at = craft.to
 		end
@@ -2487,6 +2496,7 @@ local function Advance(profession, plan, excluded)
 		-- A route that stopped short still stops there, for the same reason.
 		stopReason = plan.stopReason,
 	})
+	advanced.queued = plan.queued
 	if Affordable(planExpansions[advanced]) then
 		return advanced
 	end
